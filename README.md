@@ -60,7 +60,7 @@ Docker가 있는 호스트에서 한 줄이면 됩니다. 12노드 Slurm 클러�
 demo/run.sh          # bob으로 접속 (exit로 종료, 다시 실행하면 재접속)
 demo/run.sh alice    # alice로 접속: gpu03 예약이 "내 노드"로 보임
 demo/run.sh stop     # 컨테이너, 볼륨, 데모 이미지 정리
-demo/scenarios.sh    # 데모에서 cnode 시나리오 36개 확인 (잠금, 공유, 예약, 점검, 해제)
+demo/scenarios.sh    # 데모에서 시나리오 42개 확인 (잠금, 공유, 예약, 점검, 해제, rsync, scp, sftp)
 ```
 
 데모에는 alice의 `gpu03` 실험 예약, alice가 `gpu01`에서 공유로 돌리는 작업, bob의 `stor01` 작업, 점검 중인 `stor08`이 미리 들어 있습니다. 다른 사용자의 잠금을 보려면 alice로 접속해서 `cnode lock gpu04`를 실행한 뒤 bob으로 다시 접속해 보세요. gateway는 `127.0.0.1:2222`에서 열립니다 (`DEMO_SSH_PORT`로 변경).

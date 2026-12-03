@@ -52,6 +52,13 @@ dc exec -T -u alice controller sbatch -J hog -p storage-bench -w stor04 -n 4 -t 
 for i in 1 2 3 4 5 6 7 8 9 10; do dc exec -T controller squeue -h -n hog -t R -o %i | grep -q . && break; sleep 1; done
 dc exec -T controller squeue -n hog -o '%i %T %R %C'
 t bob   'cnode use stor04'         '\[FAIL\] stor04: 다른 작업이 CPU를 모두'
+echo '--- file copy and remote commands go through the same checks'
+t bob   'echo hi > /tmp/f; rsync /tmp/f gpu02:/tmp/f; echo rc=$?' 'rc=255'
+t bob   'scp -q /tmp/f gpu02:/tmp/f; echo rc=$?'  'rc=255'
+t bob   'sftp -b /dev/null gpu02; echo rc=$?'    'rc=255'
+t bob   'ssh gpu02 hostname; echo rc=$?'        'rc=255'
+t bob   'ssh -F /dev/null -o StrictHostKeyChecking=no gpu02 true' 'pam_slurm_adopt'
+t bob   'cnode use stor06 >/dev/null; rsync /tmp/f stor06:/tmp/f && scp -q stor06:/tmp/f /tmp/g && ssh stor06 cat /tmp/f; cnode release stor06 >/dev/null' '^hi$'
 echo '--- input errors'
 t bob   'cnode use gpu99'          '\[FAIL\] gpu99: Slurm에 없는 노드'
 t bob   'cnode use gpu01 3x'       '시간 형식이 잘못'
