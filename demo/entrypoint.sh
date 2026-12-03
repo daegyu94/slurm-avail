@@ -8,11 +8,12 @@ if [ "$1" = controller ] && [ ! -s /etc/munge/munge.key ]; then
     chmod 0400 "$key"
     mv "$key" /etc/munge/munge.key
 fi
-if [ "$1" = compute ]; then
+if [ "$1" != controller ]; then
     timeout 30 sh -c 'until test -s /etc/munge/munge.key; do sleep 1; done'
 fi
 install -d -o munge -g munge /run/munge
 runuser -u munge -- munged
+install -d /run/sshd
 
 case "$1" in
     controller)
@@ -22,7 +23,12 @@ case "$1" in
         ;;
     compute)
         install -d /var/spool/slurmd
+        /usr/sbin/sshd
         exec slurmd -D
+        ;;
+    gateway)
+        /opt/cluster-gate/install.sh
+        exec /usr/sbin/sshd -D -e
         ;;
     *) exit 2 ;;
 esac

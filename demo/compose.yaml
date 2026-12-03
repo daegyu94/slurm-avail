@@ -1,4 +1,5 @@
-# 12-node Slurm demo: 4 GPU-role nodes and 8 storage-benchmark nodes (roles only, no real devices).
+# 12-node Slurm demo: 4 GPU-role and 8 storage-benchmark nodes (roles only, no real devices)
+# plus an SSH gateway at 127.0.0.1:2222 that runs the cluster-gate checks.
 name: slurm-avail-demo
 
 x-compute: &compute
@@ -20,6 +21,17 @@ services:
       - munge:/etc/munge
       - controller-state:/var/spool/slurmctld
       - jobs:/jobs
+  gateway:
+    image: slurm-avail-demo:local
+    hostname: gateway
+    command: [gateway]
+    ports:
+      - 127.0.0.1:${DEMO_SSH_PORT:-2222}:22
+    volumes:
+      - munge:/etc/munge:ro
+      - ../gateway:/opt/cluster-gate:ro
+    depends_on:
+      - controller
   gpu01:
     <<: *compute
     hostname: gpu01

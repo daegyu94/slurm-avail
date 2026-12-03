@@ -1,5 +1,5 @@
 #!/bin/sh
-# 12-node Slurm demo for slurm-avail: ./demo/run.sh [tui|start|nodes|jobs|reservations|stop]
+# 12-node Slurm demo for slurm-avail: ./demo/run.sh [tui|start|gateway [user]|nodes|jobs|reservations|stop]
 set -eu
 
 demo=$(cd "$(dirname "$0")" && pwd)
@@ -53,7 +53,7 @@ EOF
 }
 
 start() {
-    compose up -d --build
+    compose up -d  # builds only when the image is missing; "stop" removes it
     echo '노드 12대가 Slurm에 등록되기를 기다립니다.'
     attempt=0
     until [ "$(controller sinfo -N -h -o '%N %T' 2>/dev/null |
@@ -82,11 +82,23 @@ avail() {
     exec uv run slurm-avail --lang "${SLURM_AVAIL_LANG:-ko}" --config "$state/demo.toml" "$@"
 }
 
+# Log in to the demo gateway over real SSH, as a user would (default bob).
+gateway() {
+    user=${1:-bob}
+    key="$state/$user.key"
+    compose exec -T gateway cat "/home/$user/.ssh/id_ed25519" > "$key"
+    chmod 600 "$key"
+    exec ssh -F /dev/null -t -i "$key" -p "${DEMO_SSH_PORT:-2222}" \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+        "$user@127.0.0.1"
+}
+
 case "$action" in
     tui) start; avail ;;
     start) start; echo "설정 파일: $state/demo.toml" ;;
+    gateway) start >/dev/null; gateway "${2:-bob}" ;;
     nodes|jobs) write_config; avail --once --view "$action" ;;
     reservations) write_config; avail --reservations ;;
-    stop) compose down -v; rm -rf "$state" ;;
-    *) echo 'Usage: demo/run.sh [tui|start|nodes|jobs|reservations|stop]' >&2; exit 2 ;;
+    stop) compose down -v --rmi all; rm -rf "$state" ;;
+    *) echo 'Usage: demo/run.sh [tui|start|gateway [user]|nodes|jobs|reservations|stop]' >&2; exit 2 ;;
 esac
