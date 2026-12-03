@@ -48,6 +48,7 @@ readable() {  # 160 -> 2시간 40분
 allocate() {  # mode node time
     [ -n "${2:-}" ] || { usage >&2; exit 2; }
     time=$(minutes "${3:-1h}") || exit 2
+    mode=$1
     if [ "$1" = lock ]; then
         set -- --exclusive=user -J node-lock "$2"
         label="잠금"
@@ -59,15 +60,20 @@ allocate() {  # mode node time
         label="공유 사용"
     fi
     node=$4
+    checked=0
+    cluster-gate precheck "$(id -un)" "$node" "$mode" || checked=$?
+    [ "$checked" -eq 3 ] && exit 0
+    [ "$checked" -eq 0 ] || exit 1
     # -I: fail fast instead of queueing when the node is locked or full.
     # shellcheck disable=SC2086
-    if output=$(salloc $1 "$2" "$3" -w "$node" -t "$time" --no-shell -I10 2>&1); then
+    # timeout: a node that keeps failing to launch makes salloc retry forever.
+    if output=$(timeout 60 salloc $1 "$2" "$3" -w "$node" -t "$time" --no-shell -I10 2>&1); then
         job=$(printf '%s\n' "$output" | sed -n 's/.*Granted job allocation \([0-9]*\).*/\1/p')
         refresh_pin
         [ "$label" = "잠금" ] && cluster-gate lock-art
-        echo "$node $label 시작 (작업 $job, $(readable "$time")). 접속: ssh $node   해제: cnode release $node"
+        cluster-gate tag SUCCESS "$node $label 시작 (작업 $job, $(readable "$time")). 접속: ssh $node   해제: cnode release $node"
     else
-        echo "$node 노드를 ${label}으로 할당받지 못했습니다." >&2
+        cluster-gate tag FAIL "$node 노드를 ${label}으로 할당받지 못했습니다." >&2
         cluster-gate why "$(id -un)" "$node" >&2 || printf '  (Slurm: %s)\n' "$(printf '%s\n' "$output" | tail -1)" >&2
         exit 1
     fi
@@ -83,20 +89,20 @@ force_release() {  # admin: release other users' cnode allocations on one node
     node=$1
     [ -n "$node" ] || { echo '사용법: sudo cnode release --force <노드>' >&2; exit 2; }
     if [ "$(id -u)" -ne 0 ]; then
-        echo '다른 사람의 잠금은 관리자만 풀 수 있습니다: sudo cnode release --force <노드>' >&2
+        cluster-gate tag FAIL '다른 사람의 잠금은 관리자만 풀 수 있습니다: sudo cnode release --force <노드>' >&2
         exit 1
     fi
     held=$(squeue -h -w "$node" -o '%i %u %j %e' | awk '$3 == "node-use" || $3 == "node-lock"')
-    [ -n "$held" ] || { echo "$node 노드에 cnode 할당이 없습니다."; exit 0; }
+    [ -n "$held" ] || { cluster-gate tag WARN "$node 노드에 cnode 할당이 없습니다."; exit 0; }
     echo "$node 노드의 cnode 할당:"
     printf '%s\n' "$held" | awk '{ sub("T", " ", $4); printf "  작업 %s  %s  %s  %s까지\n", $1, $2, ($3 == "node-lock" ? "잠금" : "공유"), $4 }'
     echo '해제하면 그 사용자의 노드 세션과 프로세스도 종료됩니다.'
     printf '강제로 해제할까요? (y/N) '
     read -r answer < /dev/tty || answer=n
-    case "$answer" in y|Y|yes|YES) ;; *) echo '취소했습니다.'; exit 1 ;; esac
+    case "$answer" in y|Y|yes|YES) ;; *) cluster-gate tag WARN '취소했습니다.'; exit 1 ;; esac
     # shellcheck disable=SC2046
     scancel $(printf '%s\n' "$held" | awk '{print $1}')
-    echo "$node 노드의 cnode 할당을 강제로 해제했습니다."
+    cluster-gate tag SUCCESS "$node 노드의 cnode 할당을 강제로 해제했습니다."
 }
 
 case "${1:-}" in
@@ -107,11 +113,12 @@ case "${1:-}" in
         [ "${2:-}" = --force ] && { force_release "${3:-}"; exit; }
         jobs=$(squeue -h -u "$(id -un)" -o '%i %j %N' | awk -v node="${2:-}" \
             '($2 == "node-use" || $2 == "node-lock") && (node == "" || $3 == node) {print $1}')
-        [ -n "$jobs" ] || { echo '해제할 할당이 없습니다.'; exit 0; }
+        [ -n "$jobs" ] || { cluster-gate tag WARN "해제할 할당이 없습니다${2:+: $2}."; exit 0; }
         # shellcheck disable=SC2086
         scancel $jobs
         refresh_pin
-        echo "해제했습니다: 작업 $(echo $jobs)"
+        # shellcheck disable=SC2086
+        cluster-gate tag SUCCESS "해제했습니다${2:+: $2} (작업 $(echo $jobs))"
         ;;
     mine) squeue -u "$(id -un)" -o '%.8i %.10j %.8N %.10M %.10L %h' | sed '1s/OVER_SUBSCRIBE/MODE/' ;;
     -h|--help|help) usage ;;

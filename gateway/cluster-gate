@@ -474,6 +474,47 @@ RULES = [
 ]
 
 
+TAG_COLORS = {"SUCCESS": "green", "FAIL": "red", "WARN": "yellow"}
+
+
+def tag(kind: str, text: str) -> str:
+    return f"{paint(f'[{kind}]', TAG_COLORS[kind])} {text}"
+
+
+def precheck(user: str, node: str, mode: str) -> int:
+    """Before cnode use/lock: 0 go ahead, 1 refused ([FAIL]), 3 nothing to do ([WARN])."""
+    try:
+        nodes, reservations, jobs = collect()
+    except (OSError, subprocess.SubprocessError):
+        return 0  # let salloc decide
+    if node not in nodes:
+        print(tag("FAIL", f"{node}: Slurm에 없는 노드입니다. cnode 로 노드 목록을 보세요."))
+        return 1
+    kind, notes = verdict(user, node, nodes, reservations, jobs)
+    label = "잠금" if mode == "lock" else "공유 사용"
+    others = [n.removeprefix("함께 사용   ") for n in notes if n.startswith("함께 사용")]
+    if kind == "blocked":
+        message = f"{node}: 이미 사용 불가 노드라 {label}할 수 없습니다."
+        if any(note.startswith("잠금") for note in notes):
+            message = f"{node}: 이미 다른 사람이 잠갔습니다."
+        print(tag("FAIL", message))
+    elif mode == "lock" and (kind == "shared" or others):
+        print(tag("FAIL", f"{node}: 다른 사람이 쓰는 중이라 잠글 수 없습니다. "
+                          f"같이 쓰려면 cnode use {node}"))
+        notes = others or notes
+    elif kind == "mine" and any(n.startswith("내 잠금" if mode == "lock" else "내 사용")
+                                for n in notes):
+        print(tag("WARN", f"{node}: 이미 {label} 중입니다."))
+        for note in notes:
+            print(f"    {note}")
+        return 3
+    else:
+        return 0
+    for note in notes:
+        print(f"    {note}")
+    return 1
+
+
 def describe(user: str, node: str, failed: bool = False) -> int:
     """Unfold one node (cnode <node>), or explain a failed cnode allocation."""
     nodes, reservations, jobs = collect()
@@ -515,6 +556,11 @@ def main(argv: list[str]) -> int:
         return pin(me, int(argv[1]), int(argv[2]))
     if len(argv) == 3 and argv[0] in ("why", "show"):
         return describe(argv[1], argv[2], failed=argv[0] == "why")
+    if len(argv) == 4 and argv[0] == "precheck":
+        return precheck(argv[1], argv[2], argv[3])
+    if argv[:1] == ["tag"] and len(argv) == 3 and argv[1] in TAG_COLORS:
+        print(tag(argv[1], argv[2]))
+        return 0
     if len(argv) == 3 and argv[0] == "check":
         return check(argv[1], argv[2])
     print(__doc__, file=sys.stderr)

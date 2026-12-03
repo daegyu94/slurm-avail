@@ -128,3 +128,25 @@ def test_cluster_name_prefers_registered_local_cluster(monkeypatch, tmp_path) ->
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert gate.cluster_name() == "GPU-A"
     assert gate.heading("bob", "07:40", "GPU-A").startswith("GPU-A 클러스터 사용 현황")
+
+
+def test_precheck_refuses_locked_and_shared_nodes(monkeypatch, capsys) -> None:
+    nodes = {
+        "lock": node("ALLOCATED", alloc=1),
+        "share": node("MIXED", alloc=1),
+        "mine": node("MIXED", alloc=1),
+        "free": node(),
+    }
+    jobs = [
+        job("alice", "node-lock", "lock", exclusive=True),
+        job("alice", "node-use", "share"),
+        job("bob", "node-lock", "mine", exclusive=True),
+    ]
+    monkeypatch.setattr(gate, "collect", lambda: (nodes, [], jobs))
+    assert gate.precheck("bob", "lock", "use") == 1
+    assert "[FAIL]" in capsys.readouterr().out
+    assert gate.precheck("bob", "share", "lock") == 1
+    assert gate.precheck("bob", "share", "use") == 0
+    assert gate.precheck("bob", "mine", "lock") == 3  # already mine: [WARN]
+    assert gate.precheck("bob", "free", "lock") == 0
+    assert gate.precheck("bob", "nope", "lock") == 1
