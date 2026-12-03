@@ -15,7 +15,9 @@ from .constants import (
     LOGIN_TABLE_WIDTH,
     Line,
 )
+from .i18n import translate as tr
 from .models import Cluster, Node
+from .reservation_views import node_reservation_lines
 from .text import (
     capacity_bar,
     capacity_segments,
@@ -176,7 +178,7 @@ def filesystem_table(clusters: list[Cluster]) -> list[Line]:
     labels = filesystem_labels(clusters)
     label_width = max(15, max((len(label) for label in labels), default=0))
     lines: list[Line] = [
-        line(("FILESYSTEM AVAILABILITY AND CAPACITY", "title")),
+        line((tr("FILESYSTEM AVAILABILITY AND CAPACITY"), "title")),
         plain("-" * table_width),
         plain(
             f"{'FILESYSTEM':<{label_width}} {'FREE SPACE':<12} "
@@ -306,12 +308,12 @@ def cluster_header(
         endpoint = cluster.host or "configured endpoint"
         header.extend(
             [
-                line(("STATUS", "title")),
-                line((f"{loading_frame} CONNECTING", "cpu")),
+                line((tr("STATUS"), "title")),
+                line((f"{loading_frame} {tr('CONNECTING')}", "cpu")),
                 plain(endpoint[:CLUSTER_WIDTH]),
                 plain(""),
                 plain(""),
-                line(("NODES", "title"), ("  0", "busy")),
+                line((tr("NODES"), "title"), ("  0", "busy")),
                 line(("─" * CLUSTER_WIDTH, "busy")),
             ]
         )
@@ -320,12 +322,12 @@ def cluster_header(
     if cluster.error:
         header.extend(
             [
-                line(("STATUS", "title")),
+                line((tr("STATUS"), "title")),
                 line((cluster.failure_label, cluster.failure_style)),
                 plain(""),
                 plain(""),
                 plain(""),
-                line(("NODES", "title"), ("  0", "busy")),
+                line((tr("NODES"), "title"), ("  0", "busy")),
                 line(("─" * CLUSTER_WIDTH, "busy")),
             ]
         )
@@ -346,7 +348,10 @@ def cluster_header(
     memory_amount = displayed_amount(memory)
     gpu_amount = displayed_amount(gpu)
     header.append(
-        line((summary_title, "title"), (f"  {summary_label} / total", "busy"))
+        line(
+            (tr(summary_title), "title"),
+            (f"  {tr(summary_label)} / {tr('total')}", "busy"),
+        )
     )
     if cluster.has_gpus:
         header.extend(
@@ -417,7 +422,7 @@ def cluster_header(
     header.extend(
         [
             plain(""),
-            line(("NODES", "title"), (f"  {len(cluster.nodes):,}", "busy")),
+            line((tr("NODES"), "title"), (f"  {len(cluster.nodes):,}", "busy")),
             line(("─" * CLUSTER_WIDTH, "busy")),
         ]
     )
@@ -564,13 +569,15 @@ def cluster_architectures(cluster: Cluster) -> list[NodeArchitecture]:
 def architecture_nodes(
     cluster: Cluster,
     architecture: NodeArchitecture,
+    *,
+    include_unavailable: bool = False,
 ) -> list[Node]:
     """Return selectable nodes belonging to one hardware group."""
     return [
         node
         for node in cluster.nodes
         if node_architecture(node) == architecture
-        and node.status not in ("drained", "reserved")
+        and (include_unavailable or node.status not in ("drained", "reserved"))
     ]
 
 
@@ -759,9 +766,11 @@ def cluster_body_layout(
     focus = "gpu" if cluster.has_gpus else "cpu"
     groups = []
     for architecture, nodes in architecture_groups(cluster.nodes, focus):
-        visible_nodes = [
-            node for node in nodes if node.status not in ("drained", "reserved")
-        ]
+        visible_nodes = (
+            nodes
+            if architecture == open_architecture
+            else [node for node in nodes if node.status not in ("drained", "reserved")]
+        )
         groups.append(
             (
                 architecture,
@@ -942,32 +951,32 @@ def node_detail_lines(cluster: Cluster, node: Node) -> list[Line]:
         suffix = f" {unit}" if unit else ""
         blocked = max(0, total - allocated - free)
         values: Line = [
-            (f"{allocated:,}{suffix} allocated", "normal"),
+            (f"{allocated:,}{suffix} {tr('allocated')}", "normal"),
             (" · ", "busy"),
-            (f"{free:,}{suffix} free", "normal"),
+            (f"{free:,}{suffix} {tr('free')}", "normal"),
         ]
         if blocked:
             values.extend(
                 [
                     (" · ", "busy"),
-                    (f"{blocked:,}{suffix} blocked", "normal"),
+                    (f"{blocked:,}{suffix} {tr('blocked')}", "normal"),
                 ]
             )
         values.extend(
             [
                 (" · ", "busy"),
-                (f"{total:,}{suffix} total", "normal"),
+                (f"{total:,}{suffix} {tr('total')}", "normal"),
             ]
         )
         return line((f"{label:<5}", style), *values)
 
     details = [
         line(("─" * CLUSTER_WIDTH, "busy")),
-        line(("NODE  ", "title"), (node.name, "title")),
+        line((tr("NODE  "), "title"), (node.name, "title")),
         line(
-            ("cluster  ", "busy"),
+            (tr("cluster  "), "busy"),
             (cluster.name, "normal"),
-            (" · state  ", "busy"),
+            (" · " + tr("state  "), "busy"),
             (node.state, STATUS_STYLES.get(node.status, "normal")),
         ),
     ]
@@ -1001,7 +1010,9 @@ def node_detail_lines(cluster: Cluster, node: Node) -> list[Line]:
             ),
         ]
     )
-    return details
+    if node.reason:
+        details.append(plain(f"{tr('Reason')}  {node.reason}"))
+    return [*details, *node_reservation_lines(cluster, node.name)]
 
 
 def architecture_detail_lines(
@@ -1032,7 +1043,7 @@ def architecture_detail_lines(
         line(("─" * CLUSTER_WIDTH, "busy")),
         line(("ARCHITECTURE  ", "title"), (hardware, "title")),
         line(
-            ("cluster  ", "busy"),
+            (tr("cluster  "), "busy"),
             (cluster.name, "normal"),
             (" · nodes  ", "busy"),
             (f"{len(nodes):,}", "normal"),
@@ -1044,7 +1055,7 @@ def architecture_detail_lines(
             (f"{compact_memory(architecture.mem_total)} RAM", "memory"),
         ),
         availability,
-        line(("Enter", "title"), (" browse nodes", "normal")),
+        line(("Enter", "title"), (tr(" browse nodes"), "normal")),
     ]
 
 
@@ -1056,57 +1067,71 @@ def legend_lines(
     display_mode: str = "usage",
     browsing_nodes: bool = False,
 ) -> list[Line]:
-    age = "waiting for data" if age_seconds is None else f"{age_seconds}s ago"
-    resource_suffix = "usage" if display_mode == "usage" else "free"
-    total_suffix = "used" if display_mode == "usage" else "free"
-    muted_label = "free capacity" if display_mode == "usage" else "other use / blocked"
+    age = (
+        tr("waiting for data")
+        if age_seconds is None
+        else tr("{seconds}s ago", seconds=age_seconds)
+    )
+    resource_suffix = tr("usage" if display_mode == "usage" else "free")
+    total_suffix = tr("used" if display_mode == "usage" else "free")
+    muted_label = (
+        tr("free capacity") if display_mode == "usage" else tr("other use / blocked")
+    )
 
     result = [
-        line(("LEGEND", "title")),
+        line((tr("LEGEND"), "title")),
         line(("─" * LEGEND_WIDTH, "busy")),
         line(("C ▆", "cpu"), (f"  CPU {resource_suffix}", "normal")),
-        line(("M ▆", "memory"), (f"  memory {resource_suffix}", "normal")),
+        line(("M ▆", "memory"), (f"  {tr('memory')} {resource_suffix}", "normal")),
         line(("G ▆", "free"), (f"  GPU {resource_suffix}", "normal")),
         line(("  ▆", "busy"), (f"  {muted_label}", "normal")),
-        line(("  ▆", "mine"), ("  your usage", "normal")),
-        line(("  ▆", "mine_reserved"), ("  your reservation", "normal")),
-        line(("selected", "selected"), ("  architecture / node", "normal")),
+        line(("  ▆", "mine"), (tr("  your usage"), "normal")),
+        line(("  ▆", "mine_reserved"), (tr("  your reservation"), "normal")),
+        line((tr("selected"), "selected"), (tr("  architecture / node"), "normal")),
         line(
             ("█", "cpu"),
             ("│", "busy"),
             (
-                "  architecture nodes" if browsing_nodes else "  column position",
+                tr("  architecture nodes")
+                if browsing_nodes
+                else tr("  column position"),
                 "normal",
             ),
         ),
-        line(("node", "exclusive"), ("  another user's node", "normal")),
-        line(("node", "busy"), ("  fully used node", "normal")),
-        plain(f"totals ▆ + {total_suffix}/total"),
-        plain(f"nodes ━ show {resource_suffix}"),
-        plain(f"emphasis: {display_mode}"),
-        plain("header: GPU · CPU · RAM"),
-        plain("│/└  group members"),
-        plain("… N more above/below"),
-        plain("names shorten; … = clipped"),
+        line(("node", "exclusive"), (tr("  another user's node"), "normal")),
+        line(("node", "busy"), (tr("  fully used node"), "normal")),
+        plain(tr("totals ▆ + {value}/total", value=total_suffix)),
+        plain(tr("nodes ━ show {value}", value=resource_suffix)),
+        plain(tr("emphasis: {value}", value=tr(display_mode))),
+        plain(tr("header: GPU · CPU · RAM")),
+        plain(tr("│/└  group members")),
+        plain(tr("… N more above/below")),
+        plain(tr("names shorten; … = clipped")),
         plain(""),
-        line(("KEYS", "title")),
-        plain("Tab views   r refresh"),
-        plain("↑/↓  select node" if browsing_nodes else "↑/↓  select architecture"),
-        plain("Enter  architectures" if browsing_nodes else "Enter  browse nodes"),
-        plain("Esc  return to group" if browsing_nodes else "Esc  clear selection"),
-        plain("←/→  select cluster"),
-        plain("PgUp/PgDn  select page"),
-        plain("Home/End  first/last"),
-        plain("q quit"),
+        line((tr("KEYS"), "title")),
+        plain(tr("Tab views   r refresh")),
+        plain(
+            tr("↑/↓  select node") if browsing_nodes else tr("↑/↓  select architecture")
+        ),
+        plain(
+            tr("Enter  architectures") if browsing_nodes else tr("Enter  browse nodes")
+        ),
+        plain(
+            tr("Esc  return to group") if browsing_nodes else tr("Esc  clear selection")
+        ),
+        plain(tr("←/→  select cluster")),
+        plain(tr("PgUp/PgDn  select page")),
+        plain(tr("Home/End  first/last")),
+        plain(tr("q quit")),
         plain(""),
-        line(("LAST REFRESH", "title")),
+        line((tr("LAST REFRESH"), "title")),
         plain(age),
     ]
     if refreshing:
-        result.append(line(("refreshing…", "cpu")))
+        result.append(line((tr("refreshing…"), "cpu")))
     else:
         remaining = max(0, refresh_seconds - (age_seconds or 0))
-        result.append(plain(f"next in {remaining}s"))
+        result.append(plain(tr("next in {seconds}s", seconds=remaining)))
     return result
 
 
@@ -1115,34 +1140,38 @@ def filesystem_legend_lines(
     refreshing: bool,
     refresh_seconds: int,
 ) -> list[Line]:
-    age = "waiting for data" if age_seconds is None else f"{age_seconds}s ago"
+    age = (
+        tr("waiting for data")
+        if age_seconds is None
+        else tr("{seconds}s ago", seconds=age_seconds)
+    )
     result = [
-        line(("LEGEND", "title")),
+        line((tr("LEGEND"), "title")),
         plain("-" * LEGEND_WIDTH),
-        line(("█", "free"), (" free space", "normal")),
-        line(("░", "busy"), (" used space", "normal")),
-        line(("●", "free"), (" mounted/responding", "normal")),
-        line(("—", "busy"), (" unavailable/not mounted", "normal")),
+        line(("█", "free"), (tr(" free space"), "normal")),
+        line(("░", "busy"), (tr(" used space"), "normal")),
+        line(("●", "free"), (tr(" mounted/responding"), "normal")),
+        line(("—", "busy"), (tr(" unavailable/not mounted"), "normal")),
         *ownership_legend_lines(),
-        plain("capacity uses first"),
-        plain("responding cluster"),
+        plain(tr("capacity uses first")),
+        plain(tr("responding cluster")),
         plain(""),
-        line(("KEYS", "title")),
-        plain("Tab  switch view"),
-        plain("↑/↓  scroll rows"),
-        plain("PgUp/PgDn  page"),
-        plain("←/→  scroll sideways"),
-        plain("r  refresh now"),
-        plain("q  quit"),
+        line((tr("KEYS"), "title")),
+        plain(tr("Tab  switch view")),
+        plain(tr("↑/↓  scroll rows")),
+        plain(tr("PgUp/PgDn  page")),
+        plain(tr("←/→  scroll sideways")),
+        plain(tr("r  refresh now")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("LAST REFRESH", "title")),
+        line((tr("LAST REFRESH"), "title")),
         plain(age),
     ]
     if refreshing:
-        result.append(line(("refreshing…", "cpu")))
+        result.append(line((tr("refreshing…"), "cpu")))
     else:
         remaining = max(0, refresh_seconds - (age_seconds or 0))
-        result.append(plain(f"next in {remaining}s"))
+        result.append(plain(tr("next in {seconds}s", seconds=remaining)))
     return result
 
 
@@ -1151,35 +1180,39 @@ def login_legend_lines(
     refreshing: bool,
     refresh_seconds: int,
 ) -> list[Line]:
-    age = "waiting for data" if age_seconds is None else f"{age_seconds}s ago"
+    age = (
+        tr("waiting for data")
+        if age_seconds is None
+        else tr("{seconds}s ago", seconds=age_seconds)
+    )
     result = [
-        line(("LEGEND", "title")),
+        line((tr("LEGEND"), "title")),
         plain("-" * LEGEND_WIDTH),
-        line(("OK", "free"), (" reachable", "normal")),
-        line(("AUTH", "reserved"), (" authentication required", "normal")),
-        line(("TIMEOUT", "reserved"), (" request timed out", "normal")),
-        line(("SSH", "drained"), (" endpoint unreachable", "normal")),
-        line(("SLURM", "reserved"), (" scheduler unavailable", "normal")),
-        line(("PARSE", "busy"), (" invalid scheduler data", "normal")),
-        line(("ERROR", "drained"), (" remote command failed", "normal")),
-        line(("DATA", "cpu"), (" current source", "normal")),
+        line(("OK", "free"), (tr(" reachable"), "normal")),
+        line(("AUTH", "reserved"), (tr(" authentication required"), "normal")),
+        line(("TIMEOUT", "reserved"), (tr(" request timed out"), "normal")),
+        line(("SSH", "drained"), (tr(" endpoint unreachable"), "normal")),
+        line(("SLURM", "reserved"), (tr(" scheduler unavailable"), "normal")),
+        line(("PARSE", "busy"), (tr(" invalid scheduler data"), "normal")),
+        line(("ERROR", "drained"), (tr(" remote command failed"), "normal")),
+        line(("DATA", "cpu"), (tr(" current source"), "normal")),
         *ownership_legend_lines(),
-        plain("automatic failover"),
-        plain(f"checks every {refresh_seconds}s"),
+        plain(tr("automatic failover")),
+        plain(tr("checks every {seconds}s", seconds=refresh_seconds)),
         plain(""),
-        line(("KEYS", "title")),
-        plain("Tab  switch view"),
-        plain("↑/↓  scroll rows"),
-        plain("←/→  scroll sideways"),
-        plain("r  check now"),
-        plain("q  quit"),
+        line((tr("KEYS"), "title")),
+        plain(tr("Tab  switch view")),
+        plain(tr("↑/↓  scroll rows")),
+        plain(tr("←/→  scroll sideways")),
+        plain(tr("r  check now")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("LAST CHECK", "title")),
+        line((tr("LAST CHECK"), "title")),
         plain(age),
     ]
     if refreshing:
-        result.append(line(("checking…", "cpu")))
+        result.append(line((tr("checking…"), "cpu")))
     else:
         remaining = max(0, refresh_seconds - (age_seconds or 0))
-        result.append(plain(f"next in {remaining}s"))
+        result.append(plain(tr("next in {seconds}s", seconds=remaining)))
     return result

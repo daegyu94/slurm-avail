@@ -9,6 +9,7 @@ import curses
 import signal
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TextIO
@@ -16,6 +17,8 @@ from typing import TextIO
 from .collect import fetch_all_clusters
 from .config import AppConfig, active_cluster_configs, active_views, load_config
 from .constants import APP_NAME, DEFAULT_CONFIG_PATH, VIEWS
+from .i18n import translate as tr
+from .i18n import use_language
 from .output import (
     placeholder_clusters,
     render_config_once,
@@ -27,6 +30,7 @@ from .output import (
     render_once,
     render_usage_once,
 )
+from .reservation_views import print_reservations
 from .tui import dashboard
 from .usage import USAGE_HISTORY_START, UsageHistory, fetch_usage
 
@@ -91,9 +95,17 @@ def initial_jobs_scope_index(config: AppConfig, requested: str | None) -> int:
 
 
 def main() -> int:
+    language_options = argparse.ArgumentParser(add_help=False)
+    language_options.add_argument("--lang", choices=("en", "ko"), default="en")
+    language, _ = language_options.parse_known_args()
+    with use_language(language.lang):
+        return run_dashboard()
+
+
+def run_dashboard() -> int:
     parser = argparse.ArgumentParser(
         prog="slurm-avail",
-        description="Monitor availability across one or more Slurm clusters.",
+        description=tr("Monitor availability across one or more Slurm clusters."),
     )
     parser.add_argument(
         "--version",
@@ -103,40 +115,70 @@ def main() -> int:
     parser.add_argument(
         "--once",
         action="store_true",
-        help="print one uncolored snapshot instead of opening the live UI",
+        help=tr("print one uncolored snapshot instead of opening the live UI"),
     )
     parser.add_argument(
         "--view",
         choices=VIEWS,
-        help="initial view (default: config on first run, otherwise first enabled tab)",
+        help=tr(
+            "initial view (default: config on first run, otherwise first enabled tab)"
+        ),
     )
     parser.add_argument(
         "--init",
         action="store_true",
-        help="open the configuration view",
+        help=tr("open the configuration view"),
     )
     parser.add_argument(
         "-u",
         "--user",
-        help="override the configured/SSH-config user for every SSH cluster",
+        help=tr("override the configured/SSH-config user for every SSH cluster"),
     )
     parser.add_argument(
         "--cluster",
         help=(
-            "initial Jobs/Usage scope or Forecast cluster name/number (default: All)"
+            tr(
+                "cluster name or number for Nodes, Jobs, Usage, Forecast "
+                "and reservations"
+            )
         ),
     )
     parser.add_argument(
         "--config",
         type=Path,
         default=DEFAULT_CONFIG_PATH,
-        help=f"TOML configuration path (default: {DEFAULT_CONFIG_PATH})",
+        help=tr("TOML configuration path (default: {path})", path=DEFAULT_CONFIG_PATH),
+    )
+    parser.add_argument(
+        "--lang",
+        choices=("en", "ko"),
+        default="en",
+        help=tr("language for dashboard labels (en or ko)"),
+    )
+    parser.add_argument(
+        "--reservations",
+        action="store_true",
+        help=tr("Print active and upcoming Slurm reservations."),
     )
     arguments = parser.parse_args()
     config_path = arguments.config.expanduser()
     first_run = not config_path.exists()
     try:
         config = load_config(config_path)
+        if arguments.reservations:
+            if arguments.cluster and arguments.cluster.casefold() != "all":
+                index = initial_cluster_index(config, arguments.cluster)
+                config = replace(
+                    config, clusters=[active_cluster_configs(config)[index]]
+                )
+            clusters = fetch_all_clusters(
+                config,
+                arguments.user,
+                include_filesystems=False,
+                check_login_nodes=False,
+                include_schedule=True,
+            )
+            return print_reservations(clusters)
         views = active_views(config.settings)
         initial_view = (
             "config"
@@ -160,7 +202,11 @@ def main() -> int:
             )
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    context = f"{len(active_cluster_configs(config))} shown · {config_path.name}"
+    context = tr(
+        "{count} shown · {name}",
+        count=len(active_cluster_configs(config)),
+        name=config_path.name,
+    )
 
     if arguments.once or not (sys.stdin.isatty() and sys.stdout.isatty()):
         if initial_view == "config":
@@ -203,6 +249,10 @@ def main() -> int:
                 config.settings,
             )
             return 0
+        if initial_view == "nodes" and arguments.cluster is not None:
+            selected_cluster = active_cluster_configs(config)[selected_cluster_index]
+            config = replace(config, clusters=[selected_cluster])
+            context = tr("{count} shown · {name}", count=1, name=config_path.name)
         clusters = fetch_all_clusters(
             config,
             arguments.user,

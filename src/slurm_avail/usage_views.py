@@ -6,6 +6,7 @@ import textwrap
 from datetime import datetime
 
 from .constants import GPU_LEVELS, Line
+from .i18n import translate as tr
 from .text import line, plain, visible_length
 from .usage import (
     USAGE_WINDOWS,
@@ -196,30 +197,30 @@ def usage_table(
             # Both panels use the same calendar ticks.
             body.extend(usage_time_axis(start, end, count))
     elif not refreshing:
-        headers.append(plain("Usage unavailable for this period."))
+        headers.append(plain(tr("Usage unavailable for this period.")))
     return headers, body
 
 
 def usage_legend_lines() -> list[Line]:
     return [
-        line(("USAGE", "title")),
-        plain("Allocated CPU / GPU hours"),
-        plain("Independent vertical scales"),
-        plain("GPU jobs also use CPUs"),
-        plain("History retained by Slurm"),
-        plain("Refresh every 5 minutes"),
-        plain("x  not available"),
-        plain("!  incomplete records"),
-        plain("~  loading / refreshing"),
+        line((tr("USAGE"), "title")),
+        plain(tr("Allocated CPU / GPU hours")),
+        plain(tr("Independent vertical scales")),
+        plain(tr("GPU jobs also use CPUs")),
+        plain(tr("History retained by Slurm")),
+        plain(tr("Refresh every 5 minutes")),
+        plain(tr("x  not available")),
+        plain(tr("!  incomplete records")),
+        plain(tr("~  loading / refreshing")),
         plain(""),
-        line(("KEYS", "title")),
-        plain("+ shorter   - longer"),
-        plain("←/→ previous/next period"),
-        plain("End  return to now"),
-        plain("[ / ]  change scope"),
-        plain("0  all; 1-9  cluster"),
-        plain("↑/↓  scroll"),
-        plain("r  refresh usage"),
-        plain("Tab  switch view"),
-        plain("q  quit"),
+        line((tr("KEYS"), "title")),
+        plain(tr("+ shorter   - longer")),
+        plain(tr("←/→ previous/next period")),
+        plain(tr("End  return to now")),
+        plain(tr("[ / ]  change scope")),
+        plain(tr("0  all; 1-9  cluster")),
+        plain(tr("↑/↓  scroll")),
+        plain(tr("r  refresh usage")),
+        plain(tr("Tab  switch view")),
+        plain(tr("q  quit")),
     ]

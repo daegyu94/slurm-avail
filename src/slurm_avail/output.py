@@ -11,6 +11,7 @@ from .config_views import config_table
 from .constants import CLUSTER_WIDTH, GAP, LOGIN_TABLE_WIDTH, Line
 from .estimate_views import estimate_legend_lines, estimate_table
 from .forecast_views import forecast_legend_lines, forecast_table
+from .i18n import translate as tr
 from .jobs_views import jobs_legend_lines, jobs_table
 from .models import Cluster, EstimateRequest, LoginNode
 from .node_views import (
@@ -23,7 +24,7 @@ from .node_views import (
     login_legend_lines,
     login_table,
 )
-from .text import tab_line
+from .text import padded_cells, slice_cells, tab_line
 from .usage import UsageHistory, UsageResult
 from .usage_views import usage_table
 
@@ -95,7 +96,7 @@ def render_once(
                 text = spans_text(body[row - header_height])
             else:
                 text = ""
-            columns.append(text[:CLUSTER_WIDTH].ljust(CLUSTER_WIDTH))
+            columns.append(padded_cells(text, CLUSTER_WIDTH))
 
         legend_text = spans_text(legend[row]) if row < len(legend) else ""
         print(" │ ".join(columns) + " │ " + legend_text)
@@ -119,7 +120,7 @@ def render_filesystems_once(
     for row in range(total_height):
         table_text = spans_text(table[row]) if row < len(table) else ""
         legend_text = spans_text(legend[row]) if row < len(legend) else ""
-        print(table_text[:table_width].ljust(table_width) + " │ " + legend_text)
+        print(padded_cells(table_text, table_width) + " │ " + legend_text)
 
 
 def render_logins_once(
@@ -139,11 +140,7 @@ def render_logins_once(
     for row in range(total_height):
         table_text = spans_text(table[row]) if row < len(table) else ""
         legend_text = spans_text(legend[row]) if row < len(legend) else ""
-        print(
-            table_text[:LOGIN_TABLE_WIDTH].ljust(LOGIN_TABLE_WIDTH)
-            + " │ "
-            + legend_text
-        )
+        print(padded_cells(table_text, LOGIN_TABLE_WIDTH) + " │ " + legend_text)
 
 
 def render_forecast_once(
@@ -191,7 +188,11 @@ def render_forecast_once(
         else:
             table_text = ""
         legend_text = spans_text(legend[row]) if row < len(legend) else ""
-        print(table_text[:table_width].ljust(legend_x) + "│ " + legend_text)
+        print(
+            padded_cells(slice_cells(table_text, 0, table_width), legend_x)
+            + "│ "
+            + legend_text
+        )
 
 
 def render_jobs_once(
@@ -225,7 +226,11 @@ def render_jobs_once(
     for row in range(total_height):
         table_text = spans_text(table_rows[row]) if row < len(table_rows) else ""
         legend_text = spans_text(legend[row]) if row < len(legend) else ""
-        print(table_text[:table_width].ljust(legend_x) + "│ " + legend_text)
+        print(
+            padded_cells(slice_cells(table_text, 0, table_width), legend_x)
+            + "│ "
+            + legend_text
+        )
 
 
 def render_estimate_once(
@@ -242,7 +247,7 @@ def render_estimate_once(
         {},
         set(),
         0,
-        "Open the live UI to edit and test this request",
+        tr("Open the live UI to edit and test this request"),
     )
     legend = estimate_legend_lines(False)
     table_rows = headers + body
@@ -251,7 +256,11 @@ def render_estimate_once(
     for row in range(total_height):
         table_text = spans_text(table_rows[row]) if row < len(table_rows) else ""
         legend_text = spans_text(legend[row]) if row < len(legend) else ""
-        print(table_text[:table_width].ljust(legend_x) + "│ " + legend_text)
+        print(
+            padded_cells(slice_cells(table_text, 0, table_width), legend_x)
+            + "│ "
+            + legend_text
+        )
 
 
 def render_config_once(config: AppConfig, config_path: Path) -> None:

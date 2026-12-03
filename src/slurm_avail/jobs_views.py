@@ -9,8 +9,17 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .constants import JOBS_TABLE_WIDTH, LEGEND_WIDTH, Line
+from .i18n import translate as tr
 from .models import Cluster, FairshareAssociation, PriorityFactors, UserJob
-from .text import compact_memory, line, plain, visible_length
+from .text import (
+    compact_memory,
+    line,
+    padded_cells,
+    plain,
+    slice_cells,
+    text_width,
+    visible_length,
+)
 
 CLUSTER_WIDTH = 10
 NAME_WIDTH = 24
@@ -68,11 +77,11 @@ class JobGroup:
 
 
 def clipped_cell(value: str, width: int) -> str:
-    if len(value) <= width:
-        return f"{value:<{width}}"
+    if text_width(value) <= width:
+        return padded_cells(value, width)
     if width <= 1:
-        return value[:width]
-    return value[: width - 1] + "…"
+        return slice_cells(value, 0, width)
+    return slice_cells(value, 0, width - 1) + "…"
 
 
 def gpu_request_parts(tres: str) -> tuple[str, str] | None:
@@ -140,7 +149,7 @@ def resource_summary(cluster: Cluster, job: UserJob) -> str:
 
 
 def table_header(columns: tuple[tuple[str, int], ...]) -> str:
-    return " ".join(clipped_cell(label, width) for label, width in columns)
+    return " ".join(clipped_cell(tr(label), width) for label, width in columns)
 
 
 def placement_label(job: UserJob) -> tuple[str, str]:
@@ -1215,7 +1224,7 @@ def jobs_table(
     body.extend(
         (
             plain(""),
-            line(("RECENT HISTORY", "title"), (f"  {past_count:,} jobs", "busy")),
+            line((tr("RECENT HISTORY"), "title"), (f"  {past_count:,} jobs", "busy")),
             line((history_column_header, "title")),
             plain("─" * len(history_column_header)),
         )
@@ -1266,7 +1275,7 @@ def sticky_jobs_headers(
         (
             index
             for index, row in enumerate(body)
-            if any(value == "RECENT HISTORY" for value, _style in row)
+            if any(value == tr("RECENT HISTORY") for value, _style in row)
         ),
         None,
     )
@@ -1290,74 +1299,80 @@ def jobs_legend_lines(
     group_by_name: bool = True,
     drilldown: bool = False,
 ) -> list[Line]:
-    age = "waiting for data" if age_seconds is None else f"{age_seconds}s ago"
+    age = (
+        tr("waiting for data")
+        if age_seconds is None
+        else tr("{seconds}s ago", seconds=age_seconds)
+    )
     history_age = (
-        "waiting for data"
+        tr("waiting for data")
         if history_age_seconds is None
-        else f"{history_age_seconds}s ago"
+        else tr("{seconds}s ago", seconds=history_age_seconds)
     )
     result = [
-        line(("LEGEND", "title")),
+        line((tr("LEGEND"), "title")),
         plain("-" * LEGEND_WIDTH),
         line(("selected", "selected"), (" row", "normal")),
         *(
-            [line((GROUP_MARKER, "title"), ("grouped job name", "normal"))]
+            [line((GROUP_MARKER, "title"), (tr("grouped job name"), "normal"))]
             if group_by_name and not drilldown
             else []
         ),
-        line(("RUNNING", "running"), (" executing now", "normal")),
-        line(("COMPLETED", "free"), (" successful past job", "normal")),
-        line(("CANCELLED", "offline"), (" cancelled past job", "normal")),
-        line(("FAILED", "drained"), (" failed past job", "normal")),
-        line(("PLANNED", "free"), (" start + nodes", "normal")),
-        line(("ESTIMATE", "reserved"), (" start only", "normal")),
-        line(("NO ESTIMATE", "busy"), (" none returned", "normal")),
-        line(("█", "mine"), (" fair-share priority", "normal")),
-        line(("█", "cpu"), (" age priority", "normal")),
-        line(("█", "memory"), (" job-size priority", "normal")),
-        plain("bars are weighted points"),
-        plain("values are scheduler facts"),
-        plain("start times can move"),
+        line(("RUNNING", "running"), (tr(" executing now"), "normal")),
+        line(("COMPLETED", "free"), (tr(" successful past job"), "normal")),
+        line(("CANCELLED", "offline"), (tr(" cancelled past job"), "normal")),
+        line(("FAILED", "drained"), (tr(" failed past job"), "normal")),
+        line(("PLANNED", "free"), (tr(" start + nodes"), "normal")),
+        line((tr("ESTIMATE"), "reserved"), (tr(" start only"), "normal")),
+        line(("NO ESTIMATE", "busy"), (tr(" none returned"), "normal")),
+        line(("█", "mine"), (tr(" fair-share priority"), "normal")),
+        line(("█", "cpu"), (tr(" age priority"), "normal")),
+        line(("█", "memory"), (tr(" job-size priority"), "normal")),
+        plain(tr("bars are weighted points")),
+        plain(tr("values are scheduler facts")),
+        plain(tr("start times can move")),
         plain(""),
-        line(("KEYS", "title")),
-        plain("↑/↓  select job / group"),
+        line((tr("KEYS"), "title")),
+        plain(tr("↑/↓  select job / group")),
         *(
             [
                 (
-                    plain("Esc  grouped list")
+                    plain(tr("Esc  grouped list"))
                     if drilldown
-                    else plain("Enter  inspect group")
+                    else plain(tr("Enter  inspect group"))
                 ),
-                plain("all matching jobs shown")
+                plain(tr("all matching jobs shown"))
                 if drilldown
-                else plain("group preview: first 5"),
+                else plain(tr("group preview: first 5")),
             ]
             if group_by_name
             else []
         ),
-        plain("Ctrl+F  toggle filter"),
-        plain("type filters live"),
-        plain("Enter/Esc  finish filter"),
-        plain("[ / ]  change scope"),
-        plain("0-9  All / cluster"),
-        plain("Pg  page through jobs"),
-        plain("←/→  scroll columns"),
-        plain("r  refresh now"),
-        plain("Tab  switch view"),
-        plain("q  quit"),
+        plain(tr("Ctrl+F  toggle filter")),
+        plain(tr("type filters live")),
+        plain(tr("Enter/Esc  finish filter")),
+        plain(tr("[ / ]  change scope")),
+        plain(tr("0-9  All / cluster")),
+        plain(tr("Pg  page through jobs")),
+        plain(tr("←/→  scroll columns")),
+        plain(tr("r  refresh now")),
+        plain(tr("Tab  switch view")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("JOBS REFRESH", "title")),
+        line((tr("JOBS REFRESH"), "title")),
         plain(age),
     ]
     if refreshing:
-        result.append(line(("refreshing…", "running")))
+        result.append(line((tr("refreshing…"), "running")))
     else:
         remaining = max(0, refresh_seconds - (age_seconds or 0))
-        result.append(plain(f"next in {remaining}s"))
-    result.extend([plain(""), line(("HISTORY REFRESH", "title")), plain(history_age)])
+        result.append(plain(tr("next in {seconds}s", seconds=remaining)))
+    result.extend(
+        [plain(""), line((tr("HISTORY REFRESH"), "title")), plain(history_age)]
+    )
     if history_refreshing:
-        result.append(line(("refreshing…", "running")))
+        result.append(line((tr("refreshing…"), "running")))
     else:
         remaining = max(0, history_refresh_seconds - (history_age_seconds or 0))
-        result.append(plain(f"next in {remaining}s"))
+        result.append(plain(tr("next in {seconds}s", seconds=remaining)))
     return result

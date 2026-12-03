@@ -1,0 +1,63 @@
+# 12-node Slurm demo: 4 GPU-role nodes and 8 storage-benchmark nodes (roles only, no real devices).
+name: slurm-avail-demo
+
+x-compute: &compute
+  image: slurm-avail-demo:local
+  command: [compute]
+  volumes:
+    - munge:/etc/munge:ro
+    - jobs:/jobs
+  depends_on:
+    - controller
+
+services:
+  controller:
+    image: slurm-avail-demo:local
+    build: .
+    hostname: controller
+    command: [controller]
+    volumes:
+      - munge:/etc/munge
+      - controller-state:/var/spool/slurmctld
+      - jobs:/jobs
+  gpu01:
+    <<: *compute
+    hostname: gpu01
+  gpu02:
+    <<: *compute
+    hostname: gpu02
+  gpu03:
+    <<: *compute
+    hostname: gpu03
+  gpu04:
+    <<: *compute
+    hostname: gpu04
+  stor01:
+    <<: *compute
+    hostname: stor01
+  stor02:
+    <<: *compute
+    hostname: stor02
+  stor03:
+    <<: *compute
+    hostname: stor03
+  stor04:
+    <<: *compute
+    hostname: stor04
+  stor05:
+    <<: *compute
+    hostname: stor05
+  stor06:
+    <<: *compute
+    hostname: stor06
+  stor07:
+    <<: *compute
+    hostname: stor07
+  stor08:
+    <<: *compute
+    hostname: stor08
+
+volumes:
+  munge:
+  controller-state:
+  jobs:
