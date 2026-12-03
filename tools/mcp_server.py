@@ -44,7 +44,7 @@ def cluster_status(
             capture_output=True,
             text=True,
             timeout=90,
-            check=True,
+            stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError as error:
         raise ToolError(
@@ -52,9 +52,11 @@ def cluster_status(
         ) from error
     except subprocess.TimeoutExpired as error:
         raise ToolError("Slurm snapshot timed out.") from error
-    except subprocess.CalledProcessError as error:
-        raise ToolError(error.stderr.strip() or error.stdout.strip()) from error
-    return result.stdout.strip()
+    output, errors = result.stdout.strip(), result.stderr.strip()
+    if result.returncode and not output:
+        raise ToolError(errors or "slurm-avail failed.")
+    # Partial results: keep healthy clusters' output and append the failure.
+    return f"{output}\n\n{errors}".strip() if result.returncode else output
 
 
 if __name__ == "__main__":

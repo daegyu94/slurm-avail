@@ -177,3 +177,26 @@ def test_open_group_allows_inspecting_reserved_and_drained_nodes() -> None:
     }
     assert "experiment" in details["gpu03"] and "alice" in details["gpu03"]
     assert "Checking the disk" in details["gpu04"]
+
+
+def test_reason_keeps_lowercase_key_value_text_and_null_tres_is_blank(capsys) -> None:
+    nodes = parse_nodes(
+        "NodeName=stor08 CPUTot=4 RealMemory=8192 State=IDLE+DRAIN "
+        "Reason=ecc errors count=5 [root@now] CfgTRES=cpu=4",
+        "alice",
+    )
+    assert nodes[0].reason == "ecc errors count=5 [root@now]"
+    print_reservations(
+        [
+            Cluster(
+                "demo",
+                "local",
+                reservations=[
+                    ReservationInterval(
+                        "maint", 1, 4_000_000_000, (), resources="(null)"
+                    )
+                ],
+            )
+        ]
+    )
+    assert "(null)" not in capsys.readouterr().out

@@ -89,7 +89,7 @@ def print_reservations(clusters: list[Cluster]) -> int:
                 (tr("Ends"), reservation_time(reservation.end)),
                 (tr("Target nodes"), nodes),
                 *principals(reservation),
-                (tr("Resources"), reservation.resources or "—"),
+                (tr("Resources"), reservation.resources.replace("(null)", "") or "—"),
             ):
                 print(f"    {label}  {value}")
     return int(failed)

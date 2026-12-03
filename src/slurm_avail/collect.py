@@ -332,7 +332,7 @@ def parse_nodes(
             continue
 
         state = values.get("State", "UNKNOWN")
-        reason_match = re.search(r"(?:^|\s)Reason=(.*?)(?=\s+\w+=|$)", raw_line)
+        reason_match = re.search(r"(?:^|\s)Reason=(.*?)(?=\s+[A-Z]\w*=|$)", raw_line)
         reason = reason_match[1].strip() if reason_match else ""
         if reason == "(null)":
             reason = ""

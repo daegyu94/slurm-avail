@@ -2919,7 +2919,7 @@ def dashboard(
                     cluster.name.casefold() for cluster in editable_config.clusters
                 }
                 suffix = 1
-                name = tr("NEW CLUSTER")
+                name = "NEW CLUSTER"  # ASCII: names feed fixed-width columns
                 while name.casefold() in names:
                     suffix += 1
                     name = f"NEW CLUSTER {suffix}"

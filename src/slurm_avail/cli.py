@@ -95,7 +95,7 @@ def initial_jobs_scope_index(config: AppConfig, requested: str | None) -> int:
 
 
 def main() -> int:
-    language_options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    language_options = argparse.ArgumentParser(add_help=False)
     language_options.add_argument("--lang", choices=("en", "ko"), default="en")
     language, _ = language_options.parse_known_args()
     with use_language(language.lang):
