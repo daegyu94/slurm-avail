@@ -12,41 +12,79 @@ gate = importlib.util.module_from_spec(
 _loader.exec_module(gate)
 
 
-def test_warns_only_about_other_users_and_maintenance() -> None:
+def node(state: str = "IDLE", owner: str = "", alloc: int = 0) -> dict:
+    return {
+        "state": state,
+        "reason": "disk check",
+        "owner": owner,
+        "cpu_alloc": alloc,
+        "cpu_total": 4,
+    }
+
+
+def job(user: str, name: str, where: str, exclusive: bool = False) -> dict:
+    return {
+        "user": user,
+        "name": name,
+        "nodes": [where],
+        "exclusive": exclusive,
+        "end": "E",
+    }
+
+
+def test_verdict_separates_locked_shared_mine_and_free() -> None:
     nodes = {
-        "gpu01": {"state": "ALLOCATED", "reason": ""},
-        "gpu03": {"state": "RESERVED", "reason": ""},
-        "stor01": {"state": "ALLOCATED", "reason": ""},
-        "stor08": {"state": "IDLE+DRAIN", "reason": "disk check"},
-        "gpu02": {"state": "IDLE", "reason": ""},
+        "lock": node("ALLOCATED", owner="alice", alloc=1),
+        "resv": node("RESERVED"),
+        "drain": node("IDLE+DRAIN"),
+        "share": node("MIXED", alloc=1),
+        "full": node("ALLOCATED", alloc=4),
+        "mine": node("MIXED", alloc=1),
+        "free": node(),
     }
     reservations = [
         {
             "name": "bench",
-            "nodes": ["gpu03"],
+            "nodes": ["resv"],
             "users": ["alice"],
             "accounts": "(null)",
             "end": "E",
         }
     ]
     jobs = [
-        {"user": "alice", "name": "train", "nodes": ["gpu01"]},
-        {"user": "bob", "name": "io", "nodes": ["stor01"]},
+        job("alice", "exp", "lock", exclusive=True),
+        job("alice", "dev", "share"),
+        job("alice", "big", "full"),
+        job("bob", "work", "mine"),
     ]
 
-    def notes(user: str, node: str) -> tuple[list[str], list[str]]:
-        return gate.node_notes(user, node, nodes, reservations, jobs)
+    def verdict(user: str, name: str) -> tuple[str, list[str]]:
+        return gate.verdict(user, name, nodes, reservations, jobs)
 
-    assert notes("bob", "gpu03")[0] == ["alice의 실험 예약 bench (E까지)"]
-    assert notes("alice", "gpu03") == ([], ["내 실험 예약 bench (E까지)"])
-    assert notes("bob", "gpu01")[0] == ["alice의 작업 train 실행 중"]
-    assert notes("bob", "stor01") == ([], ["내 작업 io 실행 중"])
-    assert notes("bob", "stor08")[0] == [
-        "점검 또는 사용 불가 상태 IDLE+DRAIN (disk check)"
-    ]
-    assert notes("bob", "gpu02") == ([], [])
+    assert verdict("bob", "lock") == ("blocked", ["잠금   alice exp, E까지"])
+    assert verdict("alice", "lock") == ("mine", ["내 잠금   exp, E까지"])
+    assert verdict("bob", "resv") == ("blocked", ["예약   alice bench, E까지"])
+    assert verdict("alice", "resv") == ("mine", ["내 예약   bench, E까지"])
+    assert verdict("bob", "drain") == ("blocked", ["점검   disk check"])
+    assert verdict("bob", "share") == ("shared", ["alice dev, E까지", "CPU 3/4 여유"])
+    assert verdict("bob", "full")[0] == "blocked"
+    assert verdict("bob", "mine") == ("mine", ["내 사용   work, E까지"])
+    jobs.append(job("bob", "dev2", "share"))
+    assert verdict("bob", "share") == (
+        "mine",
+        ["내 사용   dev2, E까지", "함께 사용   alice dev, E까지"],
+    )
+    assert verdict("bob", "free") == ("free", [])
 
 
-def test_reason_stops_at_next_slurm_field() -> None:
+def test_box_pads_korean_by_terminal_cells() -> None:
+    lines = gate.box(
+        [("한글 abc", ""), None, ("x" * 200, "")], "제목", colored=False
+    ).splitlines()
+    assert {gate.cells(line) for line in lines} == {gate.BOX_WIDTH}
+    assert gate.by_prefix(["gpu02", "gpu04", "stor02"]) == ["gpu02 gpu04", "stor02"]
+
+
+def test_reason_stops_at_next_slurm_field_and_drops_stamp() -> None:
     line = "NodeName=stor08 State=IDLE+DRAIN Reason=ecc count=5 [root@now] Comment=x"
-    assert gate.reason_of(line) == "ecc count=5 [root@now]"
+    assert gate.reason_of(line) == "ecc count=5"

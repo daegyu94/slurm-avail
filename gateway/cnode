@@ -1,0 +1,63 @@
+#!/bin/sh
+# Short commands for using cluster nodes from the gateway (wraps salloc/scancel).
+set -eu
+
+usage() {
+    cat <<'EOF'
+사용법
+  cnode                      노드별 사용 가능 여부 요약
+  cnode use <노드> [시간]     공유로 사용 (CPU 1개 할당, 다른 사람도 같이 사용 가능)
+  cnode lock <노드> [시간]    잠금 (실험용, 다른 사용자는 할당과 SSH 불가)
+  cnode release [노드]        내 할당 해제 (노드를 생략하면 전부)
+  cnode mine                 내 할당 목록
+시간 예: 30m, 2h, 1d (기본 1h). 할당받은 뒤 ssh <노드>로 접속합니다.
+EOF
+}
+
+minutes() {  # 30m | 2h | 1d | 90 -> minutes
+    case "$1" in
+        *[!0-9mhd]*|'') echo "시간 형식이 잘못되었습니다: $1 (예: 30m, 2h, 1d)" >&2; exit 2 ;;
+        *m) echo "${1%m}" ;;
+        *h) echo $(( ${1%h} * 60 )) ;;
+        *d) echo $(( ${1%d} * 1440 )) ;;
+        *) echo "$1" ;;
+    esac
+}
+
+allocate() {  # mode node time
+    [ -n "${2:-}" ] || { usage >&2; exit 2; }
+    time=$(minutes "${3:-1h}")
+    if [ "$1" = lock ]; then
+        set -- --exclusive=user -J node-lock "$2"
+        label="잠금"
+    else
+        set -- -n1 -J node-use "$2"
+        label="공유 사용"
+    fi
+    node=$4
+    # -I: fail fast instead of queueing when the node is locked or full.
+    if output=$(salloc "$1" "$2" "$3" -w "$node" -t "$time" --no-shell -I10 2>&1); then
+        job=$(printf '%s\n' "$output" | sed -n 's/.*Granted job allocation \([0-9]*\).*/\1/p')
+        echo "$node $label 시작 (작업 $job, ${time}분). 접속: ssh $node   해제: cnode release $node"
+    else
+        echo "$node 노드를 ${label}으로 할당받지 못했습니다." >&2
+        cluster-gate why "$(id -un)" "$node" >&2 || printf '  (Slurm: %s)\n' "$(printf '%s\n' "$output" | tail -1)" >&2
+        exit 1
+    fi
+}
+
+case "${1:-}" in
+    '') exec cluster-gate status ;;
+    use|lock) allocate "$1" "${2:-}" "${3:-}" ;;
+    release)
+        jobs=$(squeue -h -u "$(id -un)" -o '%i %j %N' | awk -v node="${2:-}" \
+            '($2 == "node-use" || $2 == "node-lock") && (node == "" || $3 == node) {print $1}')
+        [ -n "$jobs" ] || { echo '해제할 할당이 없습니다.'; exit 0; }
+        # shellcheck disable=SC2086
+        scancel $jobs
+        echo "해제했습니다: 작업 $(echo $jobs)"
+        ;;
+    mine) squeue -u "$(id -un)" -o '%.8i %.10j %.8N %.10M %.10L %h' | sed '1s/OVER_SUBSCRIBE/MODE/' ;;
+    -h|--help|help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

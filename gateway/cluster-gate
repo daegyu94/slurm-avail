@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Gateway access check for Slurm nodes.
 
-  cluster-gate status [USER]      summary shown at the daily login confirmation
+  cluster-gate status [USER]      per-node verdict box shown at every gateway login
+  cluster-gate rules              rules box for the daily login confirmation
+  cluster-gate why USER NODE      explain why cnode could not allocate NODE
   cluster-gate check USER HOST    run by ssh_config before ssh/scp/rsync to HOST;
-                                  warns about other users' reservations, jobs or
-                                  maintenance and asks y/N (once per node and day)
+                                  warns when the node is locked, reserved, under
+                                  maintenance or shared, and asks y/N (once per
+                                  node, warning and day)
 
 Standard library only, so it runs on any gateway with the Slurm client.
 """
@@ -16,7 +19,10 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
+
+BOX_WIDTH = 74
 
 
 def slurm(*args: str) -> str:
@@ -45,7 +51,16 @@ def reason_of(line: str) -> str:
         if "=" in word and word[0].isupper():
             break
         words.append(word)
-    return " ".join(words)
+    return " ".join(words).split(" [", 1)[0]  # drop the "[admin@time]" stamp
+
+
+def short_time(value: str) -> str:
+    """2026-12-10T06:31:00 -> 12-10 06:31"""
+    return value.replace("T", " ")[5:16] if len(value) >= 16 else value
+
+
+def as_int(value: str) -> int:
+    return int(value) if value.isdigit() else 0
 
 
 def collect() -> tuple[dict[str, dict], list[dict], list[dict]]:
@@ -53,9 +68,13 @@ def collect() -> tuple[dict[str, dict], list[dict], list[dict]]:
     for line in slurm("scontrol", "show", "node", "-o").splitlines():
         values = fields(line)
         if "NodeName" in values:
+            owner = values.get("Owner", "N/A").split("(", 1)[0]
             nodes[values["NodeName"]] = {
                 "state": values.get("State", "UNKNOWN"),
                 "reason": reason_of(line),
+                "owner": "" if owner in ("N/A", "") else owner,
+                "cpu_alloc": as_int(values.get("CPUAlloc", "0")),
+                "cpu_total": as_int(values.get("CPUTot", "0")),
             }
     reservations = []
     for line in slurm("scontrol", "show", "reservations", "-o").splitlines():
@@ -69,67 +88,158 @@ def collect() -> tuple[dict[str, dict], list[dict], list[dict]]:
                 "nodes": hostnames(values.get("Nodes", "")),
                 "users": [] if users == "(null)" else users.split(","),
                 "accounts": values.get("Accounts", "(null)"),
-                "end": values.get("EndTime", "?").replace("T", " ")[:16],
+                "end": short_time(values.get("EndTime", "")),
             }
         )
     jobs = []
-    for line in slurm("squeue", "-h", "-t", "R", "-o", "%u|%j|%N").splitlines():
-        user, name, node_list = line.split("|", 2)
-        jobs.append({"user": user, "name": name, "nodes": hostnames(node_list)})
+    for line in slurm("squeue", "-h", "-t", "R", "-o", "%u|%j|%N|%h|%e").splitlines():
+        user, name, node_list, share, end = line.split("|", 4)
+        jobs.append(
+            {
+                "user": user,
+                "name": name,
+                "nodes": hostnames(node_list),
+                "exclusive": share in ("NO", "USER"),
+                "end": short_time(end),
+            }
+        )
     return nodes, reservations, jobs
 
 
-def node_notes(
+def verdict(
     user: str, node: str, nodes: dict, reservations: list, jobs: list
-) -> tuple[list[str], list[str]]:
-    """Return (warnings about others, notes about the user's own use)."""
-    warnings, mine = [], []
+) -> tuple[str, list[str]]:
+    """Classify a node for user: ("blocked" | "shared" | "mine" | "free", notes)."""
+    info = nodes.get(node, {})
+    blocked, shared, mine = [], [], []
     for reservation in reservations:
         if node not in reservation["nodes"]:
             continue
+        until = f"{reservation['name']}, {reservation['end']}까지"
         if user in reservation["users"]:
-            mine.append(f"내 실험 예약 {reservation['name']} ({reservation['end']}까지)")
+            mine.append(f"내 예약   {until}")
         else:
             owners = ", ".join(reservation["users"]) or f"계정 {reservation['accounts']}"
-            warnings.append(
-                f"{owners}의 실험 예약 {reservation['name']} ({reservation['end']}까지)"
-            )
-    state = nodes.get(node, {}).get("state", "")
+            blocked.append(f"예약   {owners} {until}")
+    state = info.get("state", "")
     if any(flag in state for flag in ("DRAIN", "DOWN", "MAINT", "FAIL")):
-        reason = nodes[node]["reason"]
-        warnings.append(f"점검 또는 사용 불가 상태 {state}" + (f" ({reason})" if reason else ""))
+        blocked.append(f"점검   {info.get('reason') or state}")
     for job in jobs:
-        if node in job["nodes"]:
-            if job["user"] == user:
-                mine.append(f"내 작업 {job['name']} 실행 중")
-            else:
-                warnings.append(f"{job['user']}의 작업 {job['name']} 실행 중")
-    return warnings, mine
+        if node not in job["nodes"]:
+            continue
+        until = f"{job['name']}, {job['end']}까지"
+        if job["user"] == user:
+            mine.append(("내 잠금   " if job["exclusive"] else "내 사용   ") + until)
+        elif job["exclusive"]:
+            blocked.append(f"잠금   {job['user']} {until}")
+        else:
+            shared.append(f"{job['user']} {until}")
+    owner = info.get("owner", "")
+    if owner and owner != user and not any(note.startswith("잠금") for note in blocked):
+        blocked.append(f"잠금   {owner}")
+    free_cpus = info.get("cpu_total", 0) - info.get("cpu_alloc", 0)
+    if mine:  # my allocation lets me in; still show who else is there
+        return "mine", mine + blocked + [f"함께 사용   {note}" for note in shared]
+    if blocked:
+        return "blocked", blocked
+    if shared and free_cpus <= 0:
+        return "blocked", [f"가득 참 {note}" for note in shared]
+    if shared:
+        return "shared", [*shared, f"CPU {free_cpus}/{info.get('cpu_total', 0)} 여유"]
+    return "free", []
+
+
+def cells(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def paint(text: str, color: str) -> str:
+    codes = {"red": "31", "yellow": "33", "cyan": "36", "green": "32", "dim": "2"}
+    if not color or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+        return text
+    return f"\033[{codes[color]}m{text}\033[0m"
+
+
+def box(rows: list[tuple[str, str] | None], title: str = "", colored: bool = True) -> str:
+    """Draw a +--+ / | | box; None is a separator, rows are (text, color)."""
+    inner = BOX_WIDTH - 4
+    top = f"+-- {title} " if title else "+"
+    lines = [top + "-" * (BOX_WIDTH - 1 - cells(top)) + "+"]
+    for row in rows:
+        if row is None:
+            lines.append("+" + "-" * (BOX_WIDTH - 2) + "+")
+            continue
+        text, color = row
+        while cells(text) > inner:
+            text = text[:-1]
+        body = paint(text, color) if colored else text
+        lines.append("| " + body + " " * (inner - cells(text)) + " |")
+    lines.append("+" + "-" * (BOX_WIDTH - 2) + "+")
+    return "\n".join(lines)
+
+
+def by_prefix(names: list[str]) -> list[str]:
+    """['gpu02', 'gpu04', 'stor02'] -> ['gpu02 gpu04', 'stor02']"""
+    groups: dict[str, list[str]] = {}
+    for name in names:
+        groups.setdefault(name.rstrip("0123456789"), []).append(name)
+    return [" ".join(group) for group in groups.values()]
+
+
+SECTIONS = (
+    ("blocked", "[X] 사용 불가", "red", "잠금, 예약, 점검 중이거나 자원이 없음"),
+    ("shared", "[~] 공유 중", "yellow", "cnode use <노드> 로 같이 사용 가능"),
+    ("mine", "[*] 내 노드", "cyan", "ssh <노드> 로 접속"),
+    ("free", "[ ] 사용 가능", "green", "cnode use 또는 cnode lock 으로 할당"),
+)
+
+GUIDE = [
+    ("cnode use  <노드> [2h]   공유로 사용 (다른 사람도 같이 사용)", ""),
+    ("cnode lock <노드> [2h]   실험용 잠금 (다른 사용자는 할당, SSH 불가)", ""),
+    ("cnode release            내 할당 해제        cnode mine   내 할당 목록", ""),
+    ("ssh <노드>               할당받은 노드에만 접속됩니다", ""),
+    ("slurm-avail              노드, 작업, 예약 상세 화면", ""),
+]
 
 
 def status(user: str) -> int:
     try:
         nodes, reservations, jobs = collect()
     except (OSError, subprocess.SubprocessError) as error:
-        print(f"클러스터 상태를 조회할 수 없습니다: {error}")
+        print(box([(f"클러스터 상태를 조회할 수 없습니다: {error}", "red")], "cluster-gate"))
         return 1
-    print(f"클러스터 사용 현황  {time.strftime('%Y-%m-%d %H:%M')}  ({user})")
-    free = []
+    groups: dict[str, list] = {key: [] for key, *_ in SECTIONS}
     for node in nodes:
-        warnings, mine = node_notes(user, node, nodes, reservations, jobs)
-        if warnings:
-            print(f"  ! {node:<8} " + " / ".join(warnings))
-        elif mine:
-            print(f"  * {node:<8} " + " / ".join(mine))
+        kind, notes = verdict(user, node, nodes, reservations, jobs)
+        groups[kind].append((node, notes))
+    width = max(map(len, nodes), default=6) + 2
+    rows: list[tuple[str, str] | None] = [
+        (f"{user}   {time.strftime('%Y-%m-%d %H:%M')}   노드 {len(nodes)}대", "dim"),
+        None,
+    ]
+    for key, title, color, hint in SECTIONS:
+        entries = groups[key]
+        if not entries and key != "free":
+            continue
+        rows.append((f"{title} {len(entries)}대   {hint if entries else ''}".rstrip(), color))
+        if key == "free":
+            free = by_prefix([name for name, _ in entries]) or ["없음"]
+            rows += [(f"    {line}", "") for line in free]
         else:
-            free.append(node)
-    print(f"  - 비어 있는 노드 {len(free)}대: {' '.join(free) or '없음'}")
-    print("  (!는 다른 사람이 쓰는 노드, *는 내가 쓰는 노드입니다)")
+            for node, notes in entries:
+                for index, note in enumerate(notes):
+                    rows.append((f"    {node if index == 0 else '':<{width}}{note}", ""))
+        rows.append(("", ""))
+    rows[-1] = None
+    rows += GUIDE
+    print(box(rows, "클러스터 사용 현황"))
     return 0
 
 
 def check(user: str, host: str) -> int:
     node = host.split(".", 1)[0]
+    if user == "root":
+        return 0
     try:
         nodes, reservations, jobs = collect()
     except (OSError, subprocess.SubprocessError) as error:
@@ -138,40 +248,82 @@ def check(user: str, host: str) -> int:
         return 0
     if node not in nodes:
         return 0
-    warnings, _ = node_notes(user, node, nodes, reservations, jobs)
-    if not warnings:
+    kind, notes = verdict(user, node, nodes, reservations, jobs)
+    if kind == "mine":
         return 0
-    digest = hashlib.sha1("\n".join(warnings).encode()).hexdigest()[:10]
+    if kind == "free":
+        hint = [
+            (f"{node}: 내 할당이 없어 노드가 접속을 거부할 수 있습니다.", ""),
+            (f"cnode use {node}  또는  cnode lock {node}  후 다시 접속하세요.", ""),
+        ]
+        print(box(hint, "cluster-gate", colored=False), file=sys.stderr)
+        return 0
+    digest = hashlib.sha1("\n".join(notes).encode()).hexdigest()[:10]
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cluster-gate"
     ack = cache / f"node-{time.strftime('%Y-%m-%d')}-{node}-{digest}"
     if ack.exists():
         return 0
-    message = f"\n[cluster-gate] {node} 노드는 지금 다른 사용자가 쓰고 있습니다.\n"
-    message += "".join(f"  - {warning}\n" for warning in warnings)
+    title = "[X] 사용 불가" if kind == "blocked" else "[~] 다른 사람과 공유 중"
+    message = box(
+        [(f"{node}  {title}", "")]
+        + [(f"    {note}", "") for note in notes]
+        + [None, ("접속하면 다른 사람의 실험을 방해할 수 있습니다.", "")],
+        "cluster-gate 경고",
+        colored=False,
+    )
     try:
         tty_in = open("/dev/tty", encoding="utf-8")
         tty = open("/dev/tty", "w", encoding="utf-8")
     except OSError:
         if os.environ.get("CLUSTER_GATE_ACK") == "1":
             return 0
-        print(message + "  터미널이 없어 확인할 수 없습니다. "
+        print(message + "\n터미널이 없어 확인할 수 없습니다. "
               "확인한 뒤 CLUSTER_GATE_ACK=1 을 붙여 다시 실행하세요.", file=sys.stderr)
         return 1
     with tty_in, tty:
-        tty.write(message + "  실험을 방해할 수 있습니다. 그래도 접속할까요? (y/N) ")
+        tty.write(message + "\n계속 접속할까요? (y/N) ")
         tty.flush()
         answer = tty_in.readline().strip().lower()
         if answer not in ("y", "yes"):
-            tty.write("  접속을 취소했습니다.\n")
+            tty.write("접속을 취소했습니다.\n")
             return 1
     cache.mkdir(parents=True, exist_ok=True)
     ack.touch()
     return 0
 
 
+RULES = [
+    ("1. [X] 사용 불가 노드에는 접속하지 마세요. 다른 사람의 실험 중입니다.", ""),
+    ("2. 혼자 써야 하는 실험은 cnode lock 으로 잠그고 시작하세요.", ""),
+    ("3. 사용이 끝나면 cnode release 로 할당을 해제하세요.", ""),
+    ("4. 장기 실험 보호가 필요하면 관리자에게 Slurm 예약을 요청하세요.", ""),
+]
+
+
+def why(user: str, node: str) -> int:
+    """Explain a failed allocation from the node verdict (cnode uses this)."""
+    nodes, reservations, jobs = collect()
+    if node not in nodes:
+        print(box([(f"{node}: Slurm에 없는 노드입니다.", "")], "cnode", colored=False))
+        return 0
+    kind, notes = verdict(user, node, nodes, reservations, jobs)
+    if kind == "free":
+        notes = ["지금은 비어 있습니다. 요청 시간이 파티션 최대 시간을 넘었는지 확인하세요."]
+    elif kind == "shared":
+        notes = [*notes, "다른 사람이 쓰는 중이라 잠글 수 없습니다. cnode use 로 공유하세요."]
+    title = {"blocked": "[X] 사용 불가", "shared": "[~] 공유 중", "mine": "[*] 내 노드", "free": "[ ] 사용 가능"}
+    print(box([(f"{node}  {title[kind]}", "")] + [(f"    {n}", "") for n in notes], "cnode", colored=False))
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["rules"]:
+        print(box(RULES, "사용 규칙", colored=False))
+        return 0
     if len(argv) >= 1 and argv[0] == "status":
         return status(argv[1] if len(argv) > 1 else os.environ.get("USER", ""))
+    if len(argv) == 3 and argv[0] == "why":
+        return why(argv[1], argv[2])
     if len(argv) == 3 and argv[0] == "check":
         return check(argv[1], argv[2])
     print(__doc__, file=sys.stderr)

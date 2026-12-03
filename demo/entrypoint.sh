@@ -23,6 +23,10 @@ case "$1" in
         ;;
     compute)
         install -d /var/spool/slurmd
+        # Only users with a Slurm allocation on this node may SSH in.
+        if ! grep -q pam_slurm_adopt /etc/pam.d/sshd; then
+            sed -i '/^@include common-account/a account    required     pam_slurm_adopt.so' /etc/pam.d/sshd
+        fi
         /usr/sbin/sshd
         exec slurmd -D
         ;;
