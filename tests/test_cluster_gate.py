@@ -151,3 +151,12 @@ def test_precheck_refuses_locked_and_shared_nodes(monkeypatch, capsys) -> None:
     assert gate.precheck("bob", "mine", "lock") == 3  # already mine: [WARN]
     assert gate.precheck("bob", "free", "lock") == 0
     assert gate.precheck("bob", "nope", "lock") == 1
+
+
+def test_folded_names_mark_my_nodes_shared_with_others() -> None:
+    entries = [
+        ("gpu01", ["내 사용   node-use", "함께 사용   alice dev"]),
+        ("gpu02", []),
+    ]
+    assert gate.folded_names(entries) == ["gpu01(공유)", "gpu02"]
+    assert gate.compact(gate.folded_names(entries)) == "gpu01(공유) gpu02"

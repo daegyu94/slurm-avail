@@ -291,7 +291,7 @@ def status(user: str, verbose: bool = False, only: str = "") -> int:
             continue
         if not verbose:  # folded: one line per section, node names only
             head = f"{label} {len(entries):>2}대   "
-            names = wrap(compact([name for name, _ in entries]) or "-", BOX_WIDTH - 4 - cells(head))
+            names = wrap(compact(folded_names(entries)) or "-", BOX_WIDTH - 4 - cells(head))
             rows.append((head + names[0], color if entries else "dim"))
             rows += [(" " * cells(head) + line, "") for line in names[1:]]
             continue
@@ -343,6 +343,14 @@ def heading(user: str, stamp: str, cluster: str) -> str:
     return f"{cluster + ' ' if cluster else ''}클러스터 사용 현황   {user}  {stamp}"
 
 
+def folded_names(entries: list) -> list[str]:
+    """Node names for a folded line; my nodes that others also use read gpu01(공유)."""
+    return [
+        name + ("(공유)" if any(n.startswith("함께 사용") for n in notes) else "")
+        for name, notes in entries
+    ]
+
+
 def summary(user: str, ttl: float = 15) -> dict:
     """Folded verdict {"time": "HH:MM", "blocked": [names], ...}, cached per user."""
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cluster-gate" / "summary.json"
@@ -352,7 +360,7 @@ def summary(user: str, ttl: float = 15) -> dict:
     except (OSError, ValueError):
         pass
     groups, _ = grouped(user)
-    data = {key: [name for name, _ in entries] for key, entries in groups.items()}
+    data = {key: folded_names(entries) for key, entries in groups.items()}
     data["time"] = time.strftime("%H:%M")
     data["cluster"] = cluster_name()
     cache.parent.mkdir(parents=True, exist_ok=True)
