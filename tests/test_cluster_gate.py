@@ -58,6 +58,7 @@ def test_verdict_separates_locked_shared_mine_and_free() -> None:
         job("alice", "big", "full"),
         job("bob", "work", "mine"),
     ]
+    jobs[2]["cpus"] = 4  # "big" holds every CPU of "full"
 
     def verdict(user: str, name: str) -> tuple[str, list[str]]:
         return gate.verdict(user, name, nodes, reservations, jobs)
@@ -69,13 +70,13 @@ def test_verdict_separates_locked_shared_mine_and_free() -> None:
     assert verdict("bob", "drain") == ("blocked", ["점검   disk check"])
     assert verdict("bob", "share") == ("shared", ["alice dev, E까지"])
     assert verdict("bob", "full")[0] == "blocked"  # a batch job holds every CPU
-    jobs[2]["name"] = "node-use"  # cnode use takes the whole node but shares it
+    jobs[2].update(name="node-use", oversubscribe=True)  # cnode use shares the node
     assert verdict("bob", "full")[0] == "shared"
-    assert verdict("bob", "mine") == ("mine", ["내 사용   work, E까지"])
+    assert verdict("bob", "mine") == ("mine", ["내 작업   work, E까지"])
     jobs.append(job("bob", "dev2", "share"))
     assert verdict("bob", "share") == (
         "mine",
-        ["내 사용   dev2, E까지", "함께 사용   alice dev, E까지"],
+        ["내 작업   dev2, E까지", "함께 사용   alice dev, E까지"],
     )
     assert verdict("bob", "free") == ("free", [])
 
@@ -144,7 +145,7 @@ def test_precheck_refuses_locked_and_shared_nodes(monkeypatch, capsys) -> None:
     ]
     monkeypatch.setattr(gate, "collect", lambda: (nodes, [], jobs))
     assert gate.precheck("bob", "lock", "use") == 1
-    assert "[FAIL]" in capsys.readouterr().out
+    assert "[FAIL]" in capsys.readouterr().err
     assert gate.precheck("bob", "share", "lock") == 1
     assert gate.precheck("bob", "share", "use") == 0
     assert gate.precheck("bob", "mine", "lock") == 3  # already mine: [WARN]

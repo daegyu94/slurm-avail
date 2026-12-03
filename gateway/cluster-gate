@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pwd
 import subprocess
 import sys
 import time
@@ -81,6 +82,7 @@ def collect() -> tuple[dict[str, dict], list[dict], list[dict]]:
                 "owner": "" if owner in ("N/A", "") else owner,
                 "cpu_alloc": as_int(values.get("CPUAlloc", "0")),
                 "cpu_total": as_int(values.get("CPUTot", "0")),
+                "partitions": values.get("Partitions", ""),
             }
     reservations = []
     for line in slurm("scontrol", "show", "reservations", "-o").splitlines():
@@ -98,18 +100,35 @@ def collect() -> tuple[dict[str, dict], list[dict], list[dict]]:
             }
         )
     jobs = []
-    for line in slurm("squeue", "-h", "-t", "R", "-o", "%u|%j|%N|%h|%e").splitlines():
-        user, name, node_list, share, end = line.split("|", 4)
+    for line in slurm("squeue", "-h", "-t", "R", "-o", "%u|%j|%N|%h|%C|%e").splitlines():
+        user, name, node_list, share, cpus, end = line.split("|", 5)
+        names = hostnames(node_list)
         jobs.append(
             {
                 "user": user,
                 "name": name,
-                "nodes": hostnames(node_list),
+                "nodes": names,
+                # shortcut: assumes CPUs are spread evenly over a multi-node job's nodes
+                "cpus": as_int(cpus) // max(1, len(names)),
                 "exclusive": share in ("NO", "USER"),
+                "oversubscribe": share == "YES",  # OK only lets it share the node, not CPUs
                 "end": short_time(end),
             }
         )
     return nodes, reservations, jobs
+
+
+def held_cpus(node: str, jobs: list) -> int:
+    """CPUs held outright on node. Oversubscribed cnode use jobs share theirs, so hold none."""
+    return sum(
+        job.get("cpus", 1)
+        for job in jobs
+        if node in job["nodes"] and not job.get("oversubscribe")
+    )
+
+
+def open_cpus(node: str, nodes: dict, jobs: list) -> int:
+    return nodes.get(node, {}).get("cpu_total", 0) - held_cpus(node, jobs)
 
 
 def verdict(
@@ -118,7 +137,6 @@ def verdict(
     """Classify a node for user: ("blocked" | "shared" | "mine" | "free", notes)."""
     info = nodes.get(node, {})
     blocked, shared, mine = [], [], []
-    fixed = False
     for reservation in reservations:
         if node not in reservation["nodes"]:
             continue
@@ -136,21 +154,20 @@ def verdict(
             continue
         until = f"{job['name']}, {job['end']}까지"
         if job["user"] == user:
-            mine.append(("내 잠금   " if job["exclusive"] else "내 사용   ") + until)
+            kind = "잠금" if job["exclusive"] else "사용" if job["name"] == "node-use" else "작업"
+            mine.append(f"내 {kind}   {until}")
         elif job["exclusive"]:
             blocked.append(f"잠금   {job['user']} {until}")
         else:
             shared.append(f"{job['user']} {until}")
-            fixed = fixed or job["name"] != "node-use"  # a batch job that holds its CPUs
     owner = info.get("owner", "")
     if owner and owner != user and not any(note.startswith("잠금") for note in blocked):
         blocked.append(f"잠금   {owner}")
-    free_cpus = info.get("cpu_total", 0) - info.get("cpu_alloc", 0)
     if mine:  # my allocation lets me in; still show who else is there
         return "mine", mine + blocked + [f"함께 사용   {note}" for note in shared]
     if blocked:
         return "blocked", blocked
-    if shared and fixed and free_cpus <= 0:  # cnode use shares CPUs; batch jobs do not
+    if shared and open_cpus(node, nodes, jobs) <= 0:  # batch jobs hold every CPU
         return "blocked", [f"가득 참 {note}" for note in shared]
     if shared:
         return "shared", shared
@@ -482,40 +499,64 @@ def tag(kind: str, text: str) -> str:
 
 
 def precheck(user: str, node: str, mode: str) -> int:
-    """Before cnode use/lock: 0 go ahead, 1 refused ([FAIL]), 3 nothing to do ([WARN])."""
+    """Before cnode use/lock. Prints extra salloc options and returns 0 to go ahead;
+    1 refused ([FAIL]), 3 nothing to do ([WARN]). Messages go to stderr."""
     try:
         nodes, reservations, jobs = collect()
     except (OSError, subprocess.SubprocessError):
         return 0  # let salloc decide
+
+    def say(kind: str, text: str, notes: list[str] = ()) -> None:
+        print(paint(f"[{kind}]", TAG_COLORS[kind], sys.stderr), text, file=sys.stderr)
+        for note in notes:
+            print(f"    {note}", file=sys.stderr)
+
     if node not in nodes:
-        print(tag("FAIL", f"{node}: Slurm에 없는 노드입니다. cnode 로 노드 목록을 보세요."))
+        say("FAIL", f"{node}: Slurm에 없는 노드입니다. cnode 로 노드 목록을 보세요.")
         return 1
     kind, notes = verdict(user, node, nodes, reservations, jobs)
     label = "잠금" if mode == "lock" else "공유 사용"
     others = [n.removeprefix("함께 사용   ") for n in notes if n.startswith("함께 사용")]
     if kind == "blocked":
-        message = f"{node}: 이미 사용 불가 노드라 {label}할 수 없습니다."
         if any(note.startswith("잠금") for note in notes):
-            message = f"{node}: 이미 다른 사람이 잠갔습니다."
-        print(tag("FAIL", message))
-    elif mode == "lock" and (kind == "shared" or others):
-        print(tag("FAIL", f"{node}: 다른 사람이 쓰는 중이라 잠글 수 없습니다. "
-                          f"같이 쓰려면 cnode use {node}"))
-        notes = others or notes
-    elif kind == "mine" and any(n.startswith("내 잠금" if mode == "lock" else "내 사용")
-                                for n in notes):
-        print(tag("WARN", f"{node}: 이미 {label} 중입니다."))
-        for note in notes:
-            print(f"    {note}")
+            say("FAIL", f"{node}: 이미 다른 사람이 잠갔습니다.", notes)
+        elif any(note.startswith("가득 참") for note in notes):
+            say("FAIL", f"{node}: 다른 작업이 CPU를 모두 쓰고 있어 {label}할 수 없습니다.", notes)
+        else:
+            say("FAIL", f"{node}: 사용 불가 노드라 {label}할 수 없습니다.", notes)
+        return 1
+    if mode == "lock" and (kind == "shared" or others):
+        say("FAIL", f"{node}: 다른 사람이 쓰는 중이라 잠글 수 없습니다. "
+                    f"같이 쓰려면 cnode use {node}", others or notes)
+        return 1
+    if mode == "lock" and any(n.startswith("내 사용") for n in notes):
+        say("FAIL", f"{node}: 공유 사용 중인 노드입니다. 잠그려면 먼저 cnode release {node}")
+        return 1
+    wanted = "내 잠금" if mode == "lock" else "내 사용"
+    if any(note.startswith(wanted) for note in notes):
+        say("WARN", f"{node}: 이미 {label} 중입니다.", [n for n in notes if n.startswith(wanted)])
         return 3
-    else:
-        return 0
-    for note in notes:
-        print(f"    {note}")
-    return 1
+    if mode == "use" and any(n.startswith(("내 잠금", "내 작업")) for n in notes):
+        say("WARN", f"{node}: 이미 내 할당이 있어 바로 ssh {node} 할 수 있습니다.", notes)
+        return 3
+    options = []
+    if nodes[node].get("partitions"):  # salloc uses the default partition unless told
+        options += ["-p", nodes[node]["partitions"]]
+    if mode == "use" and held_cpus(node, jobs):
+        # Slurm will not place an oversubscribed job next to one that holds its CPUs, so
+        # take one CPU and leave the rest for other users.
+        options += ["-n", "1"]
+    elif mode == "use":  # the whole node, shared with other cnode use jobs
+        options += ["--oversubscribe", "-c", str(nodes[node]["cpu_total"] or 1)]
+    for reservation in reservations:  # my reservation on this node: allocate inside it
+        if node in reservation["nodes"] and user in reservation["users"]:
+            options.append(f"--reservation={reservation['name']}")
+            break
+    print(" ".join(options))
+    return 0
 
 
-def describe(user: str, node: str, failed: bool = False) -> int:
+def describe(user: str, node: str, failed: bool = False, mode: str = "lock") -> int:
     """Unfold one node (cnode <node>), or explain a failed cnode allocation."""
     nodes, reservations, jobs = collect()
     if node not in nodes:
@@ -527,7 +568,7 @@ def describe(user: str, node: str, failed: bool = False) -> int:
         notes = ["아무도 쓰지 않습니다. cnode use 또는 cnode lock 으로 할당하세요."]
         if failed:
             notes = ["지금은 비어 있습니다. 요청 시간이 파티션 최대 시간을 넘었는지 확인하세요."]
-    elif kind == "shared" and failed:
+    elif kind == "shared" and failed and mode == "lock":
         notes = [*notes, "다른 사람이 쓰는 중이라 잠글 수 없습니다. cnode use 로 공유하세요."]
     title = {"blocked": "[X] 사용 불가", "shared": "[~] 공유 중", "mine": "[*] 내 노드", "free": "[ ] 사용 가능"}
     rows = [(f"{node}  {title[kind]}", "")] + [(f"    {n}", "") for n in notes]
@@ -544,7 +585,7 @@ def main(argv: list[str]) -> int:
     if argv == ["lock-art"]:
         print("\n".join(LOCK))
         return 0
-    me = os.environ.get("USER", "")
+    me = os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
     if argv[:1] == ["status"]:
         rest = argv[1:]
         verbose = "-v" in rest
@@ -554,8 +595,8 @@ def main(argv: list[str]) -> int:
         return line(me)
     if len(argv) == 3 and argv[0] == "pin":
         return pin(me, int(argv[1]), int(argv[2]))
-    if len(argv) == 3 and argv[0] in ("why", "show"):
-        return describe(argv[1], argv[2], failed=argv[0] == "why")
+    if len(argv) in (3, 4) and argv[0] in ("why", "show"):
+        return describe(argv[1], argv[2], argv[0] == "why", (argv[3:] or ["lock"])[0])
     if len(argv) == 4 and argv[0] == "precheck":
         return precheck(argv[1], argv[2], argv[3])
     if argv[:1] == ["tag"] and len(argv) == 3 and argv[1] in TAG_COLORS:
