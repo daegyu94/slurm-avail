@@ -1,0 +1,5 @@
+# Install as /etc/ssh/ssh_config.d/10-cluster-gate.conf on the gateway.
+# Every ssh, scp and rsync from the gateway runs cluster-gate first; hosts that are
+# not Slurm nodes pass immediately. A "no" at the prompt blocks the connection.
+Match !exec "/usr/local/bin/cluster-gate check %u %h"
+    ProxyCommand /bin/false
