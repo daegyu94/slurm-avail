@@ -1,58 +1,79 @@
 # slurm-avail (한국어 fork)
 
-여러 Slurm 클러스터의 노드, 작업, 실험 예약을 터미널에서 한눈에 보는 대시보드입니다. 게이트웨이 서버에 접속한 사용자가 SSH로 노드에 들어가기 전에 지금 어떤 노드를 쓸 수 있는지, 누가 실험 예약을 걸어 두었는지 확인하는 용도로 씁니다.
+연구실이나 팀이 함께 쓰는 Slurm 클러스터를 위한 gateway 도구입니다. gateway에 SSH로 들어오면 바로 노드 현황 화면이 열리고, 노드마다 **지금 내가 쓸 수 있는지**를 알려줍니다. 혼자 써야 하는 실험은 노드를 잠그고, 개발처럼 같이 써도 되는 작업은 공유로 씁니다. 할당받지 않은 노드에는 SSH로 들어갈 수 없습니다.
 
-이 저장소는 [LukasBuschmann/slurm-avail](https://github.com/LukasBuschmann/slurm-avail)의 fork입니다. 원본 기능은 그대로 두고 한국어 화면(`--lang ko`), 실험 예약 조회(`--reservations`), Claude Code용 MCP 조회, gateway 접속 확인(`cluster-gate`), 12노드 Docker 데모를 더했습니다. 원본 영어 문서는 [README.en.md](README.en.md)에 있습니다.
+이 저장소는 [LukasBuschmann/slurm-avail](https://github.com/LukasBuschmann/slurm-avail)의 fork입니다. 원본 대시보드에 한국어 화면(`--lang ko`), 실험 예약 조회(`--reservations`), Claude Code용 MCP 조회, gateway 로그인 흐름(`cluster-gate`, `cnode`), 12노드 Docker 데모를 더했습니다. 원본 영어 문서는 [README.en.md](README.en.md)에 있습니다.
 
-Slurm 상태 코드, 원격 명령 오류와 일부 상세 필드는 원래 영어 표기를 사용합니다.
+![gateway에 SSH로 접속하면 slurm-avail 화면이 열리고, 종료하면 노드별 사용 가능 여부와 규칙을 확인받습니다. alice가 잠근 gpu04는 잠금도 접속도 거부되고, 비어 있는 gpu02는 cnode use 로 할당받은 뒤 접속합니다](assets/gateway-flow-ko.gif)
 
-![같은 터미널에서 CLI로 실험 예약을 조회한 뒤 TUI에서 노드 그룹을 펼쳐 gpu03의 예약 대상과 종료 시각, 작업 화면을 확인하는 데모](assets/demo-ko.gif)
+## 사용 흐름
+
+1. **gateway 접속:** `ssh gateway`를 하면 `slurm-avail` 노드 화면이 열립니다. `q`로 닫으면 노드별 판정 상자가 나옵니다.
+2. **하루 첫 접속:** 사용 규칙을 보고 y를 눌러야 셸을 쓸 수 있습니다. N이면 접속이 끊깁니다.
+3. **노드 할당:** `cnode use <노드>`(공유) 또는 `cnode lock <노드>`(잠금)로 할당받습니다.
+4. **노드 접속:** 할당받은 노드에 `ssh`, `scp`, `rsync`로 접속합니다. 다른 사람이 잠갔거나 공유 중인 노드에 접속하려 하면 경고 상자를 보여주고 다시 확인합니다.
+5. **사용 종료:** `cnode release`로 할당을 해제합니다. 시간이 지나도 자동으로 풀립니다.
+
+노드 판정은 네 가지입니다.
+
+| 표시 | 뜻 | 할 수 있는 것 |
+| --- | --- | --- |
+| `[X]` 사용 불가 | 다른 사람이 잠금, 관리자 예약, 점검 중, 또는 자원이 꽉 참 | 할당도 SSH도 되지 않음 |
+| `[~]` 공유 중 | 다른 사람이 일부 자원으로 개발 중 | `cnode use`로 남은 자원을 같이 사용 |
+| `[*]` 내 노드 | 내가 잠갔거나 공유로 할당받음, 또는 내 예약 | `ssh <노드>`로 접속 |
+| `[ ]` 사용 가능 | 아무도 쓰지 않음 | `cnode use` 또는 `cnode lock` |
+
+## cnode 명령
+
+```sh
+cnode                     # 노드별 판정 상자
+cnode use  gpu02 2h       # 공유로 2시간 사용 (CPU 1개, 다른 사람도 같이 사용)
+cnode lock gpu02 4h       # 실험용 잠금 (다른 사용자는 할당, SSH 불가)
+cnode mine                # 내 할당 목록
+cnode release [gpu02]     # 해제 (노드를 생략하면 전부)
+```
+
+시간은 `30m`, `2h`, `1d`처럼 쓰고 기본값은 1시간입니다. `cnode use`는 `salloc -n1`, `cnode lock`은 `salloc --exclusive=user`로 할당합니다. 할당받지 못하면 그 노드를 누가 언제까지 쓰는지 알려줍니다.
 
 ## 데모로 먼저 써 보기
 
-Docker가 있는 호스트에서 아래 한 줄이면 GPU 역할 노드 4대와 스토리지 벤치마크 역할 노드 8대로 이루어진 Slurm 클러스터가 뜨고 한국어 TUI가 열립니다. 실행 중인 작업, 대기 작업, `gpu03` 실험 예약, `stor08` 점검 상태를 미리 만들어 둡니다. 노드 역할은 이름과 feature로만 표현하며 실제 GPU나 스토리지 장치는 없습니다.
+Docker가 있는 호스트에서 한 줄이면 됩니다. 12노드 Slurm 클러스터(GPU 역할 4대, 스토리지 벤치마크 역할 8대, 노드당 CPU 4개)와 gateway가 뜨고, bob으로 gateway에 SSH 접속합니다. 노드 역할은 이름으로만 표현하며 실제 GPU나 스토리지 장치는 없습니다.
 
 ```sh
-demo/run.sh                # 클러스터 준비 후 TUI 열기 (q로 종료)
-demo/run.sh gateway        # gateway에 SSH로 접속해 접속 확인 흐름 체험
-demo/run.sh reservations   # CLI로 실험 예약 조회
-demo/run.sh nodes          # CLI로 노드 현황 한 번 출력
-demo/run.sh jobs           # CLI로 작업 현황 한 번 출력
-demo/run.sh stop           # 컨테이너와 데모 설정 정리
+demo/run.sh          # bob으로 접속 (exit로 종료, 다시 실행하면 재접속)
+demo/run.sh alice    # alice로 접속: gpu03 예약이 "내 노드"로 보임
+demo/run.sh stop     # 컨테이너, 볼륨, 데모 이미지 정리
 ```
 
-TUI의 **노드** 탭에서 `↓`로 노드 그룹을 고르고 `Enter`로 펼친 뒤 `↓`로 `gpu03`을 고르면 하단에 예약 이름, 종료 시각, 대상 사용자가 나옵니다. `Tab`으로 다른 화면으로 넘어갑니다.
+데모에는 alice의 `gpu03` 실험 예약, alice가 `gpu01`에서 공유로 돌리는 작업, bob의 `stor01` 작업, 점검 중인 `stor08`이 미리 들어 있습니다. 다른 사용자의 잠금을 보려면 alice로 접속해서 `cnode lock gpu04`를 실행한 뒤 bob으로 다시 접속해 보세요. gateway는 `127.0.0.1:2222`에서 열립니다 (`DEMO_SSH_PORT`로 변경).
 
-## gateway 접속 확인 (cluster-gate)
+## 실제 gateway와 노드에 설치
 
-gateway에 SSH로 들어오는 사용자는 그날 첫 로그인 때 클러스터 현황과 노드 사용 규칙을 보고 확인(y)해야 셸을 쓸 수 있습니다. N이면 접속이 끊깁니다. 이후 gateway에서 노드로 `ssh`, `scp`, `rsync`를 할 때 그 노드에 다른 사람의 실험 예약, 실행 중인 작업, 점검 상태가 있으면 경고하고 다시 확인을 받습니다. 같은 노드의 같은 경고는 하루에 한 번만 묻습니다.
-
-![gateway 첫 로그인 때 현황을 확인하고, alice가 예약한 gpu03에 접속하려 하자 경고 후 확인을 받고, 비어 있는 gpu02에는 바로 접속하는 데모](assets/gateway-ko.gif)
-
-데모에서는 아래 명령으로 실제 SSH 접속을 해 볼 수 있습니다. 데모 gateway는 `127.0.0.1:2222`에서 열립니다 (`DEMO_SSH_PORT`로 변경).
-
-```sh
-demo/run.sh gateway        # bob으로 gateway에 SSH 접속
-demo/run.sh gateway alice  # 예약을 가진 alice로 접속하면 gpu03은 "내 예약"으로 표시
-```
-
-실제 gateway에는 Slurm 클라이언트와 Python 3가 있는 상태에서 root로 설치합니다.
+**gateway:** Slurm 클라이언트, Python 3, `slurm-avail`이 있는 상태에서 root로 설치합니다.
 
 ```sh
 sudo gateway/install.sh
 ```
 
-설치되는 파일은 세 개입니다.
-
-| 파일 | 역할 |
+| 설치 파일 | 역할 |
 | --- | --- |
-| `/usr/local/bin/cluster-gate` | 현황 요약(`status`)과 노드 접속 확인(`check`) |
-| `/etc/profile.d/zz-cluster-gate.sh` | 대화형 로그인 때 하루 한 번 현황 확인 |
+| `/usr/local/bin/cluster-gate` | 노드 판정 상자(`status`), 접속 전 확인(`check`), 할당 실패 설명(`why`) |
+| `/usr/local/bin/cnode` | `use`, `lock`, `release`, `mine` 명령 |
+| `/etc/profile.d/zz-cluster-gate.sh` | 로그인마다 `slurm-avail`과 판정 상자, 하루 한 번 규칙 확인 |
 | `/etc/ssh/ssh_config.d/10-cluster-gate.conf` | gateway의 모든 ssh, scp, rsync 전에 `cluster-gate check` 실행 |
 
-터미널이 없는 접속(cron, 스크립트)은 확인을 받을 수 없어 거부됩니다. 내용을 확인한 뒤 `CLUSTER_GATE_ACK=1`을 붙여 실행하면 통과합니다. Slurm 조회가 실패하면 SSH를 막지 않고 경고만 출력합니다.
+**계산 노드:** 할당 없는 SSH를 막는 것은 Slurm의 `pam_slurm_adopt`입니다. 데모의 `demo/slurm.conf`와 `demo/entrypoint.sh`가 예시입니다.
 
-이 확인은 gateway의 공용 설정으로 동작하는 안내 장치입니다. 사용자가 자기 `~/.ssh/config`에서 `ProxyCommand`를 지정하는 식으로 우회할 수 있습니다. 실험 노드를 확실히 보호하려면 계산 노드에 Slurm의 `pam_slurm_adopt`를 적용해서, 그 노드에 할당이 있는 사용자만 SSH로 들어오게 하세요.
+1. `slurm.conf`에 `PrologFlags=Contain`을 추가합니다.
+2. 노드에 `libpam-slurm-adopt`를 설치합니다.
+3. `/etc/pam.d/sshd`의 `@include common-account` 아래에 `account required pam_slurm_adopt.so`를 넣습니다.
+
+관리자 계정이 노드에 들어갈 수 있도록 `pam_access` 예외를 먼저 두세요. 적용 전에 사용자에게 "할당 후 SSH"로 바뀐다는 공지가 필요합니다.
+
+**알아 둘 점**
+- 터미널이 없는 접속(cron, 스크립트)은 확인을 받을 수 없어 경고 대상 노드에서는 거부됩니다. 확인한 뒤 `CLUSTER_GATE_ACK=1`을 붙이면 통과합니다.
+- Slurm 조회가 실패하면 SSH를 막지 않고 경고만 출력합니다.
+- gateway의 확인 상자는 안내 장치라 사용자 설정으로 우회할 수 있습니다. 실제 차단은 노드의 `pam_slurm_adopt`가 담당합니다.
 
 ## 설치와 실행
 
