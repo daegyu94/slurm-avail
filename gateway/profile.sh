@@ -1,6 +1,6 @@
 # Gateway login flow. Install as /etc/profile.d/zz-cluster-gate.sh
-#   every login: a tmux session whose top 5 lines pin the folded verdict box, then the
-#   slurm-avail TUI inside it; first login of the day: rules and a y/N confirmation
+#   every login: a tmux session whose top 5 lines pin the folded verdict box
+#   (run slurm-avail for the full TUI); first login of the day: rules and a y/N confirmation
 #   opt out of the pinned box: touch ~/.config/cluster-gate/no-pin (the prompt shows a summary)
 case $- in *i*) ;; *) return 0 2>/dev/null || exit 0 ;; esac
 if [ "$(id -u)" -ne 0 ] && [ -t 1 ]; then
@@ -13,9 +13,6 @@ if [ "$(id -u)" -ne 0 ] && [ -t 1 ]; then
         if [ -n "${TMUX:-}" ]; then
             unset CLUSTER_GATE_LOGIN  # only the first shell of the session runs the login flow
             tmux set-environment -u CLUSTER_GATE_LOGIN
-        fi
-        if command -v slurm-avail >/dev/null 2>&1; then
-            slurm-avail --view nodes || true
         fi
         cluster_gate_stamp="${XDG_CACHE_HOME:-$HOME/.cache}/cluster-gate/login-$(date +%F)"
         if [ ! -e "$cluster_gate_stamp" ]; then

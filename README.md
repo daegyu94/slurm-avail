@@ -8,7 +8,7 @@
 
 ## 사용 흐름
 
-1. **gateway 접속:** `ssh gateway`를 하면 화면 맨 위 5줄에 **접힌 현황 상자**가 고정되고 그 아래에 `slurm-avail` 노드 화면이 열립니다. 상자는 셸을 쓰는 동안 계속 보이고 15초마다 갱신됩니다. `clear`를 하거나 vim, TUI를 써도 사라지지 않습니다.
+1. **gateway 접속:** `ssh gateway`를 하면 화면 맨 위 5줄에 **접힌 현황 상자**가 고정됩니다. 상자는 셸을 쓰는 동안 계속 보이고 15초마다 갱신됩니다. `clear`를 하거나 vim, TUI를 써도 사라지지 않습니다. 노드, 작업, 예약을 자세히 보려면 `slurm-avail`을 실행합니다.
 2. **하루 첫 접속:** 사용 규칙을 보고 y를 눌러야 셸을 쓸 수 있습니다. N이면 접속이 끊깁니다.
 3. **노드 할당:** `cnode use <노드>`(공유) 또는 `cnode lock <노드>`(잠금)로 할당받습니다.
 4. **노드 접속:** 할당받은 노드에 `ssh`, `scp`, `rsync`로 접속합니다. 다른 사람이 잠갔거나 공유 중인 노드에 접속하려 하면 경고 상자를 보여주고 다시 확인합니다.
@@ -38,13 +38,17 @@ cnode                     # 접힌 상자 (섹션마다 한 줄)
 cnode -v                  # 모두 펼치기: 노드마다 누가 언제까지 쓰는지
 cnode -v x                # 한 섹션만 펼치기: x 사용 불가, s 공유 중, m 내 노드, f 사용 가능
 cnode gpu04               # 노드 하나만 펼치기
-cnode use  gpu02 2h       # 공유로 2시간 사용 (CPU 1개, 다른 사람도 같이 사용)
+cnode use  gpu02 2h       # 공유로 2시간 사용 (다른 사람도 같이 사용)
 cnode lock gpu02 4h       # 실험용 잠금 (다른 사용자는 할당, SSH 불가)
 cnode mine                # 내 할당 목록
 cnode release [gpu02]     # 해제 (노드를 생략하면 전부)
 ```
 
-시간은 `30m`, `2h`, `1d`처럼 쓰고 기본값은 1시간입니다. `cnode use`는 `salloc -n1`, `cnode lock`은 `salloc --exclusive=user`로 할당합니다. 할당받지 못하면 그 노드를 누가 언제까지 쓰는지 알려줍니다.
+시간은 `90m`, `2h`, `2.5h`, `2h40m`, `1d2h`처럼 쓰고(단위가 없으면 분), 기본값은 1시간입니다. 시간이 지나면 할당이 자동으로 풀리고, 그 노드에 남아 있던 내 세션과 프로세스도 종료됩니다. `cnode release`도 같은 일을 바로 합니다. 할당하거나 해제하면 위쪽 상자가 바로 바뀝니다.
+
+다른 사람의 잠금이 오래 남아 있으면 관리자가 `sudo cnode release --force <노드>`로 풀 수 있습니다. 그 노드의 cnode 할당(누가, 언제까지)을 보여주고 y/N로 확인한 뒤 해제합니다. 일반 사용자는 실행할 수 없습니다.
+
+`ssh <노드>`를 하면 결과가 색으로 표시됩니다. 내 노드는 초록색 한 줄을 보여주고 바로 접속합니다. 사용 불가 노드는 빨간색, 공유 중인 노드는 노란색 경고 상자를 보여줍니다. `cnode use`는 Slurm에 최소 단위(CPU 1개)로 할당을 등록할 뿐 사용량을 제한하지 않습니다. 그 노드의 프로세스는 노드 전체 자원을 씁니다(Slurm의 cgroup 제한을 켜지 않은 경우). `cnode lock`은 `salloc --exclusive=user`로 할당합니다. 할당받지 못하면 그 노드를 누가 언제까지 쓰는지 알려줍니다.
 
 위쪽 고정 상자는 tmux의 여러 줄 상태 표시줄로 만듭니다. 원하지 않으면 `mkdir -p ~/.config/cluster-gate && touch ~/.config/cluster-gate/no-pin`으로 끌 수 있고, 그때는 프롬프트 앞에 `[X2 ~1 *2 free7]` 같은 한 줄 요약이 붙습니다. 접속이 끊기면 tmux 세션도 함께 끝납니다.
 
@@ -72,7 +76,7 @@ sudo gateway/install.sh
 | --- | --- |
 | `/usr/local/bin/cluster-gate` | 판정 상자(`status`), 고정 상자 줄(`pin`), 접속 전 확인(`check`), 노드 설명(`show`, `why`) |
 | `/usr/local/bin/cnode` | `use`, `lock`, `release`, `mine`, 접기와 펼치기 |
-| `/etc/profile.d/zz-cluster-gate.sh` | 로그인마다 상자를 고정한 tmux와 `slurm-avail`, 하루 한 번 규칙 확인 |
+| `/etc/profile.d/zz-cluster-gate.sh` | 로그인마다 상자를 고정한 tmux, 하루 한 번 규칙 확인 |
 | `/etc/cluster-gate/tmux.conf` | 위쪽 5줄에 접힌 상자를 고정하는 tmux 설정 |
 | `/etc/ssh/ssh_config.d/10-cluster-gate.conf` | gateway의 모든 ssh, scp, rsync 전에 `cluster-gate check` 실행 |
 

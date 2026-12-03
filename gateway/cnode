@@ -5,43 +5,67 @@ set -eu
 usage() {
     cat <<'EOF'
 사용법
-  cnode                      노드별 사용 가능 여부 (접힌 상자, 섹션마다 한 줄)
-  cnode -v [x|s|m|f]         펼쳐 보기 (x 사용 불가, s 공유 중, m 내 노드, f 사용 가능)
-  cnode <노드>               노드 하나만 펼쳐 보기
-  cnode use <노드> [시간]     공유로 사용 (CPU 1개 할당, 다른 사람도 같이 사용 가능)
-  cnode lock <노드> [시간]    잠금 (실험용, 다른 사용자는 할당과 SSH 불가)
-  cnode release [노드]        내 할당 해제 (노드를 생략하면 전부)
-  cnode mine                 내 할당 목록
-시간 예: 30m, 2h, 1d (기본 1h). 할당받은 뒤 ssh <노드>로 접속합니다.
+  cnode                               노드별 사용 가능 여부 (접힌 상자, 섹션마다 한 줄)
+  cnode -v [x|s|m|f]                  펼쳐 보기 (x 사용 불가, s 공유 중, m 내 노드, f 사용 가능)
+  cnode <노드>                        노드 하나만 펼쳐 보기
+  cnode use <노드> [시간]             공유로 사용 (다른 사람도 같이 사용 가능)
+  cnode lock <노드> [시간]            잠금 (실험용, 다른 사용자는 할당과 SSH 불가)
+  cnode release [노드]                내 할당 해제 (노드를 생략하면 전부)
+  cnode mine                          내 할당 목록
+  sudo cnode release --force <노드>   관리자: 다른 사람의 잠금, 공유 할당 강제 해제
+시간 예: 90m, 2h, 2.5h, 2h40m, 1d (기본 1h). 할당받은 뒤 ssh <노드>로 접속합니다.
 EOF
 }
 
-minutes() {  # 30m | 2h | 1d | 90 -> minutes
-    case "$1" in
-        *[!0-9mhd]*|'') echo "시간 형식이 잘못되었습니다: $1 (예: 30m, 2h, 1d)" >&2; exit 2 ;;
-        *m) echo "${1%m}" ;;
-        *h) echo $(( ${1%h} * 60 )) ;;
-        *d) echo $(( ${1%d} * 1440 )) ;;
-        *) echo "$1" ;;
-    esac
+minutes() {  # 90 | 30m | 2.5h | 2h40m | 1d2h -> whole minutes (rounded)
+    if ! printf '%s\n' "$1" | awk '
+        /^[0-9]+$/ { print; exit }
+        !/^([0-9]+(\.[0-9]+)?[dhm])+$/ { exit 1 }
+        {
+            rest = $0; total = 0
+            while (match(rest, /^[0-9]+(\.[0-9]+)?[dhm]/)) {
+                token = substr(rest, 1, RLENGTH); unit = substr(token, RLENGTH)
+                total += substr(token, 1, RLENGTH - 1) * (unit == "d" ? 1440 : unit == "h" ? 60 : 1)
+                rest = substr(rest, RLENGTH + 1)
+            }
+            if (total < 1) exit 1
+            printf "%d\n", total + 0.5
+        }'; then
+        echo "시간 형식이 잘못되었습니다: $1 (예: 90m, 2h, 2.5h, 2h40m, 1d)" >&2
+        exit 2
+    fi
+}
+
+readable() {  # 160 -> 2시간 40분
+    days=$(( $1 / 1440 )); hours=$(( $1 % 1440 / 60 )); mins=$(( $1 % 60 ))
+    text=""
+    [ "$days" -gt 0 ] && text="${days}일 "
+    [ "$hours" -gt 0 ] && text="${text}${hours}시간 "
+    [ "$mins" -gt 0 ] && text="${text}${mins}분"
+    printf '%s\n' "${text% }"
 }
 
 allocate() {  # mode node time
     [ -n "${2:-}" ] || { usage >&2; exit 2; }
-    time=$(minutes "${3:-1h}")
+    time=$(minutes "${3:-1h}") || exit 2
     if [ "$1" = lock ]; then
         set -- --exclusive=user -J node-lock "$2"
         label="잠금"
     else
-        set -- -n1 -J node-use "$2"
+        # Whole node, shared: no CPU limit for me, and other cnode use jobs still fit
+        # (needs OverSubscribe=YES on the partition; otherwise later users wait for free CPUs).
+        cpus=$(sinfo -h -N -n "$2" -o %c | head -1)
+        set -- "--oversubscribe -c ${cpus:-1}" -J node-use "$2"
         label="공유 사용"
     fi
     node=$4
     # -I: fail fast instead of queueing when the node is locked or full.
-    if output=$(salloc "$1" "$2" "$3" -w "$node" -t "$time" --no-shell -I10 2>&1); then
+    # shellcheck disable=SC2086
+    if output=$(salloc $1 "$2" "$3" -w "$node" -t "$time" --no-shell -I10 2>&1); then
         job=$(printf '%s\n' "$output" | sed -n 's/.*Granted job allocation \([0-9]*\).*/\1/p')
+        refresh_pin
         [ "$label" = "잠금" ] && cluster-gate lock-art
-        echo "$node $label 시작 (작업 $job, ${time}분). 접속: ssh $node   해제: cnode release $node"
+        echo "$node $label 시작 (작업 $job, $(readable "$time")). 접속: ssh $node   해제: cnode release $node"
     else
         echo "$node 노드를 ${label}으로 할당받지 못했습니다." >&2
         cluster-gate why "$(id -un)" "$node" >&2 || printf '  (Slurm: %s)\n' "$(printf '%s\n' "$output" | tail -1)" >&2
@@ -49,16 +73,44 @@ allocate() {  # mode node time
     fi
 }
 
+refresh_pin() {  # redraw the pinned box now instead of within 15 s
+    rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/cluster-gate/summary.json"
+    [ -n "${TMUX:-}" ] && tmux refresh-client -S 2>/dev/null
+    return 0
+}
+
+force_release() {  # admin: release other users' cnode allocations on one node
+    node=$1
+    [ -n "$node" ] || { echo '사용법: sudo cnode release --force <노드>' >&2; exit 2; }
+    if [ "$(id -u)" -ne 0 ]; then
+        echo '다른 사람의 잠금은 관리자만 풀 수 있습니다: sudo cnode release --force <노드>' >&2
+        exit 1
+    fi
+    held=$(squeue -h -w "$node" -o '%i %u %j %e' | awk '$3 == "node-use" || $3 == "node-lock"')
+    [ -n "$held" ] || { echo "$node 노드에 cnode 할당이 없습니다."; exit 0; }
+    echo "$node 노드의 cnode 할당:"
+    printf '%s\n' "$held" | awk '{ sub("T", " ", $4); printf "  작업 %s  %s  %s  %s까지\n", $1, $2, ($3 == "node-lock" ? "잠금" : "공유"), $4 }'
+    echo '해제하면 그 사용자의 노드 세션과 프로세스도 종료됩니다.'
+    printf '강제로 해제할까요? (y/N) '
+    read -r answer < /dev/tty || answer=n
+    case "$answer" in y|Y|yes|YES) ;; *) echo '취소했습니다.'; exit 1 ;; esac
+    # shellcheck disable=SC2046
+    scancel $(printf '%s\n' "$held" | awk '{print $1}')
+    echo "$node 노드의 cnode 할당을 강제로 해제했습니다."
+}
+
 case "${1:-}" in
     '') exec cluster-gate status ;;
     -v) shift; exec cluster-gate status -v "$@" ;;
     use|lock) allocate "$1" "${2:-}" "${3:-}" ;;
     release)
+        [ "${2:-}" = --force ] && { force_release "${3:-}"; exit; }
         jobs=$(squeue -h -u "$(id -un)" -o '%i %j %N' | awk -v node="${2:-}" \
             '($2 == "node-use" || $2 == "node-lock") && (node == "" || $3 == node) {print $1}')
         [ -n "$jobs" ] || { echo '해제할 할당이 없습니다.'; exit 0; }
         # shellcheck disable=SC2086
         scancel $jobs
+        refresh_pin
         echo "해제했습니다: 작업 $(echo $jobs)"
         ;;
     mine) squeue -u "$(id -un)" -o '%.8i %.10j %.8N %.10M %.10L %h' | sed '1s/OVER_SUBSCRIBE/MODE/' ;;

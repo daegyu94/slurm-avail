@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -66,8 +67,10 @@ def test_verdict_separates_locked_shared_mine_and_free() -> None:
     assert verdict("bob", "resv") == ("blocked", ["예약   alice bench, E까지"])
     assert verdict("alice", "resv") == ("mine", ["내 예약   bench, E까지"])
     assert verdict("bob", "drain") == ("blocked", ["점검   disk check"])
-    assert verdict("bob", "share") == ("shared", ["alice dev, E까지", "CPU 3/4 여유"])
-    assert verdict("bob", "full")[0] == "blocked"
+    assert verdict("bob", "share") == ("shared", ["alice dev, E까지"])
+    assert verdict("bob", "full")[0] == "blocked"  # a batch job holds every CPU
+    jobs[2]["name"] = "node-use"  # cnode use takes the whole node but shares it
+    assert verdict("bob", "full")[0] == "shared"
     assert verdict("bob", "mine") == ("mine", ["내 사용   work, E까지"])
     jobs.append(job("bob", "dev2", "share"))
     assert verdict("bob", "share") == (
@@ -105,9 +108,23 @@ def test_folded_views_compact_names_and_pin_lines(monkeypatch, capsys) -> None:
         "free": ["gpu02"],
     }
     monkeypatch.setattr(gate, "summary", lambda user: data)
-    gate.pin("bob", 0, 90)
-    assert gate.cells(capsys.readouterr().out) == 90
-    gate.pin("bob", 1, 90)
+    for index in range(5):  # a closed frame as wide as the terminal
+        gate.pin("bob", index, 200)
+        line = re.sub(r"#\[[^]]*\]", "", capsys.readouterr().out)
+        assert gate.cells(line) == 200 and line[0] in "|+" and line[-1] in "|+"
+    gate.pin("bob", 1, 200)
     assert "gpu03" in capsys.readouterr().out
     gate.line("bob")
     assert capsys.readouterr().out == "X1 ~0 *0 free1"
+
+
+def test_cluster_name_prefers_registered_local_cluster(monkeypatch, tmp_path) -> None:
+    config = tmp_path / "slurm-avail" / "config.toml"
+    config.parent.mkdir()
+    config.write_text(
+        '[[clusters]]\nname = "remote"\nmode = "ssh"\n\n'
+        '[[clusters]]\nname = "GPU-A"\nmode = "local"\n'
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert gate.cluster_name() == "GPU-A"
+    assert gate.heading("bob", "07:40", "GPU-A").startswith("GPU-A 클러스터 사용 현황")

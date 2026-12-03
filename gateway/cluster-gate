@@ -118,6 +118,7 @@ def verdict(
     """Classify a node for user: ("blocked" | "shared" | "mine" | "free", notes)."""
     info = nodes.get(node, {})
     blocked, shared, mine = [], [], []
+    fixed = False
     for reservation in reservations:
         if node not in reservation["nodes"]:
             continue
@@ -140,6 +141,7 @@ def verdict(
             blocked.append(f"잠금   {job['user']} {until}")
         else:
             shared.append(f"{job['user']} {until}")
+            fixed = fixed or job["name"] != "node-use"  # a batch job that holds its CPUs
     owner = info.get("owner", "")
     if owner and owner != user and not any(note.startswith("잠금") for note in blocked):
         blocked.append(f"잠금   {owner}")
@@ -148,10 +150,10 @@ def verdict(
         return "mine", mine + blocked + [f"함께 사용   {note}" for note in shared]
     if blocked:
         return "blocked", blocked
-    if shared and free_cpus <= 0:
+    if shared and fixed and free_cpus <= 0:  # cnode use shares CPUs; batch jobs do not
         return "blocked", [f"가득 참 {note}" for note in shared]
     if shared:
-        return "shared", [*shared, f"CPU {free_cpus}/{info.get('cpu_total', 0)} 여유"]
+        return "shared", shared
     return "free", []
 
 
@@ -159,15 +161,19 @@ def cells(text: str) -> int:
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
-def paint(text: str, color: str) -> str:
-    codes = {"red": "31", "yellow": "33", "cyan": "36", "green": "32", "dim": "2"}
-    if not color or not sys.stdout.isatty() or os.environ.get("NO_COLOR"):
+def paint(text: str, color: str, stream=None) -> str:
+    codes = {"red": "1;31", "yellow": "1;33", "cyan": "36", "green": "1;32", "dim": "2"}
+    if not color or not (stream or sys.stdout).isatty() or os.environ.get("NO_COLOR"):
         return text
     return f"\033[{codes[color]}m{text}\033[0m"
 
 
 def box(
-    rows: list[tuple[str, str] | None], title: str = "", colored: bool = True, footer: str = ""
+    rows: list[tuple[str, str] | None],
+    title: str = "",
+    colored: bool = True,
+    footer: str = "",
+    stream=None,
 ) -> str:
     """Draw a +--+ / | | box; None is a separator, rows are (text, color)."""
     inner = BOX_WIDTH - 4
@@ -180,7 +186,7 @@ def box(
         text, color = row
         while cells(text) > inner:
             text = text[:-1]
-        body = paint(text, color) if colored else text
+        body = paint(text, color, stream) if colored else text
         lines.append("| " + body + " " * (inner - cells(text)) + " |")
     bottom = f"+-- {footer} " if footer else "+"
     lines.append(bottom + "-" * (BOX_WIDTH - 1 - cells(bottom)) + "+")
@@ -260,7 +266,7 @@ def status(user: str, verbose: bool = False, only: str = "") -> int:
     except (OSError, subprocess.SubprocessError) as error:
         print(box([(f"클러스터 상태를 조회할 수 없습니다: {error}", "red")], "cluster-gate"))
         return 1
-    title = f"클러스터 사용 현황   {user}  {time.strftime('%m-%d %H:%M')}"
+    title = heading(user, time.strftime("%m-%d %H:%M"), cluster_name())
     rows: list[tuple[str, str] | None] = []
     for key, label, color, hint in SECTIONS:
         entries = groups[key]
@@ -291,6 +297,35 @@ def status(user: str, verbose: bool = False, only: str = "") -> int:
     return 0
 
 
+def cluster_name() -> str:
+    """This gateway's cluster: the local cluster registered in slurm-avail, else Slurm's ClusterName."""
+    home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    configs = [home / "slurm-avail" / "config.toml", *sorted(Path("/etc/slurm-avail").glob("*.toml"))]
+    try:
+        import tomllib
+    except ImportError:  # Python < 3.11
+        configs = []
+    for config in configs:
+        try:
+            clusters = tomllib.loads(config.read_text()).get("clusters", [])
+        except (OSError, ValueError):
+            continue
+        for cluster in clusters:
+            if cluster.get("mode") == "local" and cluster.get("name"):
+                return str(cluster["name"])
+    try:
+        for row in slurm("scontrol", "show", "config").splitlines():
+            if row.split("=")[0].strip() == "ClusterName":
+                return row.split("=", 1)[1].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def heading(user: str, stamp: str, cluster: str) -> str:
+    return f"{cluster + ' ' if cluster else ''}클러스터 사용 현황   {user}  {stamp}"
+
+
 def summary(user: str, ttl: float = 15) -> dict:
     """Folded verdict {"time": "HH:MM", "blocked": [names], ...}, cached per user."""
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cluster-gate" / "summary.json"
@@ -302,6 +337,7 @@ def summary(user: str, ttl: float = 15) -> dict:
     groups, _ = grouped(user)
     data = {key: [name for name, _ in entries] for key, entries in groups.items()}
     data["time"] = time.strftime("%H:%M")
+    data["cluster"] = cluster_name()
     cache.parent.mkdir(parents=True, exist_ok=True)
     temporary = cache.with_suffix(f".{os.getpid()}")
     temporary.write_text(json.dumps(data))
@@ -324,24 +360,27 @@ TMUX_COLORS = {"red": "red", "yellow": "yellow", "cyan": "cyan", "green": "green
 
 
 def pin(user: str, index: int, width: int) -> int:
-    """Line `index` (0-4) of the folded box pinned in the tmux status area."""
+    """Line `index` (0-4) of the folded box pinned in the tmux status area (5 lines at most)."""
+    width = max(width, BOX_WIDTH // 2)  # a frame across the whole terminal
     try:
         data = summary(user)
     except (OSError, subprocess.SubprocessError) as error:
         print(f"| 클러스터 상태를 조회할 수 없습니다: {error}" if index == 1 else "", end="")
         return 0
     if index == 0:
-        left = f"+-- 클러스터 사용 현황   {user}  {data['time']} "
+        left = f"+-- {heading(user, data['time'], data.get('cluster', ''))} "
         right = " 펼치기: cnode -v   노드 하나: cnode <노드> --+"
-        print(left + "-" * max(3, width - cells(left) - cells(right)) + right, end="")
+        print(left + "-" * max(1, width - cells(left) - cells(right)) + right, end="")
         return 0
     key, label, color, _ = SECTIONS[index - 1]
     names = compact(data[key]) or "-"
-    head = f"| {label} {len(data[key]):>2}대   "
-    while cells(head + names) > width - 1 and len(names) > 4:
+    head = f" {label} {len(data[key]):>2}대   "
+    while cells(head + names) > width - 3 and len(names) > 4:
         names = names[: len(names) - 4] + "..."
+    body = head + names
     tone = TMUX_COLORS[color if data[key] else "dim"]
-    print(f"#[fg={tone}]{head}{names}#[default]", end="")
+    pad = " " * max(0, width - 2 - cells(body))
+    print(f"|#[fg={tone}]{body}#[default]{pad}|", end="")
     return 0
 
 
@@ -359,45 +398,51 @@ def check(user: str, host: str) -> int:
         return 0
     kind, notes = verdict(user, node, nodes, reservations, jobs)
     if kind == "mine":
+        note = " ".join(notes[0].split())
+        print(paint(f"[cluster-gate] {node}: 내 노드, 접속합니다 ({note})", "green", sys.stderr), file=sys.stderr)
         return 0
     if kind == "free":
         hint = [
-            (f"{node}: 내 할당이 없어 노드가 접속을 거부할 수 있습니다.", ""),
+            (f"{node}: 내 할당이 없어 노드가 접속을 거부합니다.", "red"),
             (f"cnode use {node}  또는  cnode lock {node}  후 다시 접속하세요.", ""),
         ]
-        print(box(hint, "cluster-gate", colored=False), file=sys.stderr)
+        print(box(hint, "cluster-gate", stream=sys.stderr), file=sys.stderr)
         return 0
     digest = hashlib.sha1("\n".join(notes).encode()).hexdigest()[:10]
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cluster-gate"
     ack = cache / f"node-{time.strftime('%Y-%m-%d')}-{node}-{digest}"
     if ack.exists():
         return 0
+    tone = "red" if kind == "blocked" else "yellow"
     title = "[X] 사용 불가" if kind == "blocked" else "[~] 다른 사람과 공유 중"
     text = [f"{node}  {title}", *(f"    {note}" for note in notes)]
     if kind == "blocked":  # draw a padlock to the left of the text
         text += [""] * (len(LOCK) - len(text))
         text = [f"{art}   {line}" for art, line in zip(LOCK + [" " * 10] * len(text), text)]
-    message = box(
-        [(line, "") for line in text]
-        + [None, ("접속하면 다른 사람의 실험을 방해할 수 있습니다.", "")],
-        "cluster-gate 경고",
-        colored=False,
-    )
+
+    def message(stream) -> str:
+        return box(
+            [(text[0], tone)] + [(line, tone if kind == "blocked" else "") for line in text[1:]]
+            + [None, ("접속하면 다른 사람의 실험을 방해할 수 있습니다.", tone)],
+            "cluster-gate 경고",
+            stream=stream,
+        )
+
     try:
         tty_in = open("/dev/tty", encoding="utf-8")
         tty = open("/dev/tty", "w", encoding="utf-8")
     except OSError:
         if os.environ.get("CLUSTER_GATE_ACK") == "1":
             return 0
-        print(message + "\n터미널이 없어 확인할 수 없습니다. "
+        print(message(sys.stderr) + "\n터미널이 없어 확인할 수 없습니다. "
               "확인한 뒤 CLUSTER_GATE_ACK=1 을 붙여 다시 실행하세요.", file=sys.stderr)
         return 1
     with tty_in, tty:
-        tty.write(message + "\n계속 접속할까요? (y/N) ")
+        tty.write(message(tty) + "\n계속 접속할까요? (y/N) ")
         tty.flush()
         answer = tty_in.readline().strip().lower()
         if answer not in ("y", "yes"):
-            tty.write("접속을 취소했습니다.\n")
+            tty.write(paint("접속을 취소했습니다.", "", tty) + "\n")
             return 1
     cache.mkdir(parents=True, exist_ok=True)
     ack.touch()
