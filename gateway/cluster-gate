@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Gateway access check for Slurm nodes.
 
-  cluster-gate status [USER]      per-node verdict box shown at every gateway login
-  cluster-gate rules              rules box for the daily login confirmation
+  cluster-gate status [-v] [x|s|m|f]
+                                  folded verdict box (one line per section) shown at
+                                  every login; -v unfolds all or one section
+  cluster-gate line               one-line summary for the shell prompt
+  cluster-gate pin INDEX WIDTH    line INDEX (0-4) of the folded box for the tmux status
+  cluster-gate show USER NODE     unfold one node
   cluster-gate why USER NODE      explain why cnode could not allocate NODE
+  cluster-gate rules              rules box for the daily login confirmation
   cluster-gate check USER HOST    run by ssh_config before ssh/scp/rsync to HOST;
                                   warns when the node is locked, reserved, under
                                   maintenance or shared, and asks y/N (once per
@@ -15,6 +20,7 @@ Standard library only, so it runs on any gateway with the Slurm client.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -160,7 +166,9 @@ def paint(text: str, color: str) -> str:
     return f"\033[{codes[color]}m{text}\033[0m"
 
 
-def box(rows: list[tuple[str, str] | None], title: str = "", colored: bool = True) -> str:
+def box(
+    rows: list[tuple[str, str] | None], title: str = "", colored: bool = True, footer: str = ""
+) -> str:
     """Draw a +--+ / | | box; None is a separator, rows are (text, color)."""
     inner = BOX_WIDTH - 4
     top = f"+-- {title} " if title else "+"
@@ -174,8 +182,41 @@ def box(rows: list[tuple[str, str] | None], title: str = "", colored: bool = Tru
             text = text[:-1]
         body = paint(text, color) if colored else text
         lines.append("| " + body + " " * (inner - cells(text)) + " |")
-    lines.append("+" + "-" * (BOX_WIDTH - 2) + "+")
+    bottom = f"+-- {footer} " if footer else "+"
+    lines.append(bottom + "-" * (BOX_WIDTH - 1 - cells(bottom)) + "+")
     return "\n".join(lines)
+
+
+def compact(names: list[str]) -> str:
+    """['gpu02', 'stor02', 'stor03', 'stor04', 'stor07'] -> 'gpu02 stor02~04 stor07'"""
+    parts: list[str] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        if run:
+            parts.append(run[0] if len(run) == 1 else f"{run[0]}~{run[-1][len(run[0].rstrip('0123456789')):]}")
+            run.clear()
+
+    for name in names:
+        prefix, digits = name.rstrip("0123456789"), name[len(name.rstrip("0123456789")):]
+        if run:
+            last = run[-1]
+            last_prefix, last_digits = last.rstrip("0123456789"), last[len(last.rstrip("0123456789")):]
+            if not (prefix == last_prefix and digits and last_digits and len(digits) == len(last_digits)
+                    and int(digits) == int(last_digits) + 1):
+                flush()
+        run.append(name)
+    flush()
+    return " ".join(parts)
+
+
+def wrap(words: str, width: int) -> list[str]:
+    lines = [""]
+    for word in words.split():
+        if lines[-1] and cells(lines[-1]) + 1 + cells(word) > width:
+            lines.append("")
+        lines[-1] = f"{lines[-1]} {word}".strip()
+    return lines
 
 
 def by_prefix(names: list[str]) -> list[str]:
@@ -192,6 +233,8 @@ SECTIONS = (
     ("mine", "[*] 내 노드", "cyan", "ssh <노드> 로 접속"),
     ("free", "[ ] 사용 가능", "green", "cnode use 또는 cnode lock 으로 할당"),
 )
+SECTION_KEYS = {"x": "blocked", "s": "shared", "m": "mine", "f": "free"}
+SHORT = {"blocked": "X", "shared": "~", "mine": "*", "free": "free"}
 
 GUIDE = [
     ("cnode use  <노드> [2h]   공유로 사용 (다른 사람도 같이 사용)", ""),
@@ -202,37 +245,103 @@ GUIDE = [
 ]
 
 
-def status(user: str) -> int:
-    try:
-        nodes, reservations, jobs = collect()
-    except (OSError, subprocess.SubprocessError) as error:
-        print(box([(f"클러스터 상태를 조회할 수 없습니다: {error}", "red")], "cluster-gate"))
-        return 1
+def grouped(user: str) -> tuple[dict[str, list], int]:
+    nodes, reservations, jobs = collect()
     groups: dict[str, list] = {key: [] for key, *_ in SECTIONS}
     for node in nodes:
         kind, notes = verdict(user, node, nodes, reservations, jobs)
         groups[kind].append((node, notes))
-    width = max(map(len, nodes), default=6) + 2
-    rows: list[tuple[str, str] | None] = [
-        (f"{user}   {time.strftime('%Y-%m-%d %H:%M')}   노드 {len(nodes)}대", "dim"),
-        None,
-    ]
-    for key, title, color, hint in SECTIONS:
+    return groups, max(map(len, nodes), default=6) + 2
+
+
+def status(user: str, verbose: bool = False, only: str = "") -> int:
+    try:
+        groups, width = grouped(user)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(box([(f"클러스터 상태를 조회할 수 없습니다: {error}", "red")], "cluster-gate"))
+        return 1
+    title = f"클러스터 사용 현황   {user}  {time.strftime('%m-%d %H:%M')}"
+    rows: list[tuple[str, str] | None] = []
+    for key, label, color, hint in SECTIONS:
         entries = groups[key]
-        if not entries and key != "free":
+        if only and key != only:
             continue
-        rows.append((f"{title} {len(entries)}대   {hint if entries else ''}".rstrip(), color))
+        if not verbose:  # folded: one line per section, node names only
+            head = f"{label} {len(entries):>2}대   "
+            names = wrap(compact([name for name, _ in entries]) or "-", BOX_WIDTH - 4 - cells(head))
+            rows.append((head + names[0], color if entries else "dim"))
+            rows += [(" " * cells(head) + line, "") for line in names[1:]]
+            continue
+        if not entries and key != "free" and not only:
+            continue
+        rows.append((f"{label} {len(entries)}대   {hint if entries else ''}".rstrip(), color))
         if key == "free":
-            free = by_prefix([name for name, _ in entries]) or ["없음"]
-            rows += [(f"    {line}", "") for line in free]
+            rows += [(f"    {line}", "") for line in by_prefix([n for n, _ in entries]) or ["없음"]]
         else:
             for node, notes in entries:
                 for index, note in enumerate(notes):
                     rows.append((f"    {node if index == 0 else '':<{width}}{note}", ""))
         rows.append(("", ""))
-    rows[-1] = None
-    rows += GUIDE
-    print(box(rows, "클러스터 사용 현황"))
+    if verbose:
+        rows[-1] = None
+        rows += GUIDE
+        print(box(rows, title, footer="접기: cnode   노드 하나: cnode <노드>"))
+    else:
+        print(box(rows, title, footer="펼치기: cnode -v [x|s|m|f]   노드 하나: cnode <노드>"))
+    return 0
+
+
+def summary(user: str, ttl: float = 15) -> dict:
+    """Folded verdict {"time": "HH:MM", "blocked": [names], ...}, cached per user."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "cluster-gate" / "summary.json"
+    try:
+        if time.time() - cache.stat().st_mtime < ttl:
+            return json.loads(cache.read_text())
+    except (OSError, ValueError):
+        pass
+    groups, _ = grouped(user)
+    data = {key: [name for name, _ in entries] for key, entries in groups.items()}
+    data["time"] = time.strftime("%H:%M")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    temporary = cache.with_suffix(f".{os.getpid()}")
+    temporary.write_text(json.dumps(data))
+    temporary.replace(cache)  # several tmux status lines read this at once
+    return data
+
+
+def line(user: str) -> int:
+    """One-line summary for the shell prompt."""
+    try:
+        data = summary(user)
+    except (OSError, subprocess.SubprocessError):
+        print("cluster?", end="")
+        return 0
+    print(" ".join(f"{SHORT[key]}{len(data[key])}" for key, *_ in SECTIONS), end="")
+    return 0
+
+
+TMUX_COLORS = {"red": "red", "yellow": "yellow", "cyan": "cyan", "green": "green", "dim": "colour244"}
+
+
+def pin(user: str, index: int, width: int) -> int:
+    """Line `index` (0-4) of the folded box pinned in the tmux status area."""
+    try:
+        data = summary(user)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"| 클러스터 상태를 조회할 수 없습니다: {error}" if index == 1 else "", end="")
+        return 0
+    if index == 0:
+        left = f"+-- 클러스터 사용 현황   {user}  {data['time']} "
+        right = " 펼치기: cnode -v   노드 하나: cnode <노드> --+"
+        print(left + "-" * max(3, width - cells(left) - cells(right)) + right, end="")
+        return 0
+    key, label, color, _ = SECTIONS[index - 1]
+    names = compact(data[key]) or "-"
+    head = f"| {label} {len(data[key]):>2}대   "
+    while cells(head + names) > width - 1 and len(names) > 4:
+        names = names[: len(names) - 4] + "..."
+    tone = TMUX_COLORS[color if data[key] else "dim"]
+    print(f"#[fg={tone}]{head}{names}#[default]", end="")
     return 0
 
 
@@ -264,9 +373,12 @@ def check(user: str, host: str) -> int:
     if ack.exists():
         return 0
     title = "[X] 사용 불가" if kind == "blocked" else "[~] 다른 사람과 공유 중"
+    text = [f"{node}  {title}", *(f"    {note}" for note in notes)]
+    if kind == "blocked":  # draw a padlock to the left of the text
+        text += [""] * (len(LOCK) - len(text))
+        text = [f"{art}   {line}" for art, line in zip(LOCK + [" " * 10] * len(text), text)]
     message = box(
-        [(f"{node}  {title}", "")]
-        + [(f"    {note}", "") for note in notes]
+        [(line, "") for line in text]
         + [None, ("접속하면 다른 사람의 실험을 방해할 수 있습니다.", "")],
         "cluster-gate 경고",
         colored=False,
@@ -292,6 +404,23 @@ def check(user: str, host: str) -> int:
     return 0
 
 
+BANNER = r"""
+ ###    ###   #####  #####  #   #   ###   #   #
+#      #   #    #    #      #   #  #   #   # #
+# ###  #####    #    ####   # # #  #####    #
+#   #  #   #    #    #      ## ##  #   #    #
+ ###   #   #    #    #####  #   #  #   #    #
+"""
+
+LOCK = [
+    "   .---.  ",
+    "  / .-. \\ ",
+    "  | | | | ",
+    " [=======]",
+    " [   o   ]",
+    " [=======]",
+]
+
 RULES = [
     ("1. [X] 사용 불가 노드에는 접속하지 마세요. 다른 사람의 실험 중입니다.", ""),
     ("2. 혼자 써야 하는 실험은 cnode lock 으로 잠그고 시작하세요.", ""),
@@ -300,30 +429,47 @@ RULES = [
 ]
 
 
-def why(user: str, node: str) -> int:
-    """Explain a failed allocation from the node verdict (cnode uses this)."""
+def describe(user: str, node: str, failed: bool = False) -> int:
+    """Unfold one node (cnode <node>), or explain a failed cnode allocation."""
     nodes, reservations, jobs = collect()
     if node not in nodes:
-        print(box([(f"{node}: Slurm에 없는 노드입니다.", "")], "cnode", colored=False))
-        return 0
+        print(box([(f"{node}: Slurm에 없는 노드입니다. cnode 로 노드 목록을 보세요.", "")], "cnode", colored=False))
+        return 1
     kind, notes = verdict(user, node, nodes, reservations, jobs)
+    info = nodes[node]
     if kind == "free":
-        notes = ["지금은 비어 있습니다. 요청 시간이 파티션 최대 시간을 넘었는지 확인하세요."]
-    elif kind == "shared":
+        notes = ["아무도 쓰지 않습니다. cnode use 또는 cnode lock 으로 할당하세요."]
+        if failed:
+            notes = ["지금은 비어 있습니다. 요청 시간이 파티션 최대 시간을 넘었는지 확인하세요."]
+    elif kind == "shared" and failed:
         notes = [*notes, "다른 사람이 쓰는 중이라 잠글 수 없습니다. cnode use 로 공유하세요."]
     title = {"blocked": "[X] 사용 불가", "shared": "[~] 공유 중", "mine": "[*] 내 노드", "free": "[ ] 사용 가능"}
-    print(box([(f"{node}  {title[kind]}", "")] + [(f"    {n}", "") for n in notes], "cnode", colored=False))
+    rows = [(f"{node}  {title[kind]}", "")] + [(f"    {n}", "") for n in notes]
+    rows += [None, (f"상태 {info['state']}   CPU {info['cpu_alloc']}/{info['cpu_total']} 사용", "")]
+    print(box(rows, "cnode", colored=False))
     return 0
 
 
 def main(argv: list[str]) -> int:
     if argv == ["rules"]:
+        print(paint(BANNER.strip("\n"), "cyan"))
         print(box(RULES, "사용 규칙", colored=False))
         return 0
-    if len(argv) >= 1 and argv[0] == "status":
-        return status(argv[1] if len(argv) > 1 else os.environ.get("USER", ""))
-    if len(argv) == 3 and argv[0] == "why":
-        return why(argv[1], argv[2])
+    if argv == ["lock-art"]:
+        print("\n".join(LOCK))
+        return 0
+    me = os.environ.get("USER", "")
+    if argv[:1] == ["status"]:
+        rest = argv[1:]
+        verbose = "-v" in rest
+        keys = [arg for arg in rest if arg in SECTION_KEYS]
+        return status(me, verbose or bool(keys), SECTION_KEYS[keys[0]] if keys else "")
+    if argv == ["line"]:
+        return line(me)
+    if len(argv) == 3 and argv[0] == "pin":
+        return pin(me, int(argv[1]), int(argv[2]))
+    if len(argv) == 3 and argv[0] in ("why", "show"):
+        return describe(argv[1], argv[2], failed=argv[0] == "why")
     if len(argv) == 3 and argv[0] == "check":
         return check(argv[1], argv[2])
     print(__doc__, file=sys.stderr)

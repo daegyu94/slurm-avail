@@ -2,7 +2,7 @@ FROM mirror.gcr.io/library/debian:trixie-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
        munge slurm-client slurmctld slurmd tini \
-       openssh-server openssh-client rsync python3 libpam-slurm-adopt \
+       openssh-server openssh-client rsync python3 libpam-slurm-adopt tmux \
     && rm -rf /var/lib/apt/lists/* \
     && ssh-keygen -A \
     && echo 'StrictHostKeyChecking accept-new' > /etc/ssh/ssh_config.d/90-demo.conf \

@@ -88,3 +88,26 @@ def test_box_pads_korean_by_terminal_cells() -> None:
 def test_reason_stops_at_next_slurm_field_and_drops_stamp() -> None:
     line = "NodeName=stor08 State=IDLE+DRAIN Reason=ecc count=5 [root@now] Comment=x"
     assert gate.reason_of(line) == "ecc count=5"
+
+
+def test_folded_views_compact_names_and_pin_lines(monkeypatch, capsys) -> None:
+    assert (
+        gate.compact(["gpu02", "stor02", "stor03", "stor04", "stor07"])
+        == "gpu02 stor02~04 stor07"
+    )
+    footer = gate.box([("a", "")], "t", colored=False, footer="펼치기").splitlines()[-1]
+    assert footer.startswith("+-- 펼치기 ") and gate.cells(footer) == gate.BOX_WIDTH
+    data = {
+        "time": "06:46",
+        "blocked": ["gpu03"],
+        "shared": [],
+        "mine": [],
+        "free": ["gpu02"],
+    }
+    monkeypatch.setattr(gate, "summary", lambda user: data)
+    gate.pin("bob", 0, 90)
+    assert gate.cells(capsys.readouterr().out) == 90
+    gate.pin("bob", 1, 90)
+    assert "gpu03" in capsys.readouterr().out
+    gate.line("bob")
+    assert capsys.readouterr().out == "X1 ~0 *0 free1"

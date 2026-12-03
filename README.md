@@ -4,15 +4,23 @@
 
 이 저장소는 [LukasBuschmann/slurm-avail](https://github.com/LukasBuschmann/slurm-avail)의 fork입니다. 원본 대시보드에 한국어 화면(`--lang ko`), 실험 예약 조회(`--reservations`), Claude Code용 MCP 조회, gateway 로그인 흐름(`cluster-gate`, `cnode`), 12노드 Docker 데모를 더했습니다. 원본 영어 문서는 [README.en.md](README.en.md)에 있습니다.
 
-![gateway에 SSH로 접속하면 slurm-avail 화면이 열리고, 종료하면 노드별 사용 가능 여부와 규칙을 확인받습니다. alice가 잠근 gpu04는 잠금도 접속도 거부되고, 비어 있는 gpu02는 cnode use 로 할당받은 뒤 접속합니다](assets/gateway-flow-ko.gif)
+![gateway에 SSH로 접속하면 화면 맨 위에 접힌 현황 상자가 고정된 채 slurm-avail이 열리고, 하루 첫 접속에는 규칙을 확인받습니다. alice가 잠근 gpu04는 잠금도 접속도 거부되고, cnode -v x 로 사용 불가 섹션을 펼쳐 봅니다. bob이 gpu02를 잠그고 접속한 뒤 alice가 잠금을 풀면 위쪽 상자가 저절로 바뀝니다](assets/gateway-flow-ko.gif)
 
 ## 사용 흐름
 
-1. **gateway 접속:** `ssh gateway`를 하면 `slurm-avail` 노드 화면이 열립니다. `q`로 닫으면 노드별 판정 상자가 나옵니다.
+1. **gateway 접속:** `ssh gateway`를 하면 화면 맨 위 5줄에 **접힌 현황 상자**가 고정되고 그 아래에 `slurm-avail` 노드 화면이 열립니다. 상자는 셸을 쓰는 동안 계속 보이고 15초마다 갱신됩니다. `clear`를 하거나 vim, TUI를 써도 사라지지 않습니다.
 2. **하루 첫 접속:** 사용 규칙을 보고 y를 눌러야 셸을 쓸 수 있습니다. N이면 접속이 끊깁니다.
 3. **노드 할당:** `cnode use <노드>`(공유) 또는 `cnode lock <노드>`(잠금)로 할당받습니다.
 4. **노드 접속:** 할당받은 노드에 `ssh`, `scp`, `rsync`로 접속합니다. 다른 사람이 잠갔거나 공유 중인 노드에 접속하려 하면 경고 상자를 보여주고 다시 확인합니다.
 5. **사용 종료:** `cnode release`로 할당을 해제합니다. 시간이 지나도 자동으로 풀립니다.
+
+```
++-- 클러스터 사용 현황   bob  07:04 ------ 펼치기: cnode -v   노드 하나: cnode <노드> --+
+| [X] 사용 불가  2대   gpu03 stor08
+| [~] 공유 중    1대   gpu01
+| [*] 내 노드    2대   gpu02 stor01
+| [ ] 사용 가능  7대   gpu04 stor02~07
+```
 
 노드 판정은 네 가지입니다.
 
@@ -26,7 +34,10 @@
 ## cnode 명령
 
 ```sh
-cnode                     # 노드별 판정 상자
+cnode                     # 접힌 상자 (섹션마다 한 줄)
+cnode -v                  # 모두 펼치기: 노드마다 누가 언제까지 쓰는지
+cnode -v x                # 한 섹션만 펼치기: x 사용 불가, s 공유 중, m 내 노드, f 사용 가능
+cnode gpu04               # 노드 하나만 펼치기
 cnode use  gpu02 2h       # 공유로 2시간 사용 (CPU 1개, 다른 사람도 같이 사용)
 cnode lock gpu02 4h       # 실험용 잠금 (다른 사용자는 할당, SSH 불가)
 cnode mine                # 내 할당 목록
@@ -34,6 +45,8 @@ cnode release [gpu02]     # 해제 (노드를 생략하면 전부)
 ```
 
 시간은 `30m`, `2h`, `1d`처럼 쓰고 기본값은 1시간입니다. `cnode use`는 `salloc -n1`, `cnode lock`은 `salloc --exclusive=user`로 할당합니다. 할당받지 못하면 그 노드를 누가 언제까지 쓰는지 알려줍니다.
+
+위쪽 고정 상자는 tmux의 여러 줄 상태 표시줄로 만듭니다. 원하지 않으면 `mkdir -p ~/.config/cluster-gate && touch ~/.config/cluster-gate/no-pin`으로 끌 수 있고, 그때는 프롬프트 앞에 `[X2 ~1 *2 free7]` 같은 한 줄 요약이 붙습니다. 접속이 끊기면 tmux 세션도 함께 끝납니다.
 
 ## 데모로 먼저 써 보기
 
@@ -49,7 +62,7 @@ demo/run.sh stop     # 컨테이너, 볼륨, 데모 이미지 정리
 
 ## 실제 gateway와 노드에 설치
 
-**gateway:** Slurm 클라이언트, Python 3, `slurm-avail`이 있는 상태에서 root로 설치합니다.
+**gateway:** Slurm 클라이언트, Python 3, tmux 3.2 이상, `slurm-avail`이 있는 상태에서 root로 설치합니다.
 
 ```sh
 sudo gateway/install.sh
@@ -57,9 +70,10 @@ sudo gateway/install.sh
 
 | 설치 파일 | 역할 |
 | --- | --- |
-| `/usr/local/bin/cluster-gate` | 노드 판정 상자(`status`), 접속 전 확인(`check`), 할당 실패 설명(`why`) |
-| `/usr/local/bin/cnode` | `use`, `lock`, `release`, `mine` 명령 |
-| `/etc/profile.d/zz-cluster-gate.sh` | 로그인마다 `slurm-avail`과 판정 상자, 하루 한 번 규칙 확인 |
+| `/usr/local/bin/cluster-gate` | 판정 상자(`status`), 고정 상자 줄(`pin`), 접속 전 확인(`check`), 노드 설명(`show`, `why`) |
+| `/usr/local/bin/cnode` | `use`, `lock`, `release`, `mine`, 접기와 펼치기 |
+| `/etc/profile.d/zz-cluster-gate.sh` | 로그인마다 상자를 고정한 tmux와 `slurm-avail`, 하루 한 번 규칙 확인 |
+| `/etc/cluster-gate/tmux.conf` | 위쪽 5줄에 접힌 상자를 고정하는 tmux 설정 |
 | `/etc/ssh/ssh_config.d/10-cluster-gate.conf` | gateway의 모든 ssh, scp, rsync 전에 `cluster-gate check` 실행 |
 
 **계산 노드:** 할당 없는 SSH를 막는 것은 Slurm의 `pam_slurm_adopt`입니다. 데모의 `demo/slurm.conf`와 `demo/entrypoint.sh`가 예시입니다.

@@ -5,7 +5,9 @@ set -eu
 usage() {
     cat <<'EOF'
 사용법
-  cnode                      노드별 사용 가능 여부 요약
+  cnode                      노드별 사용 가능 여부 (접힌 상자, 섹션마다 한 줄)
+  cnode -v [x|s|m|f]         펼쳐 보기 (x 사용 불가, s 공유 중, m 내 노드, f 사용 가능)
+  cnode <노드>               노드 하나만 펼쳐 보기
   cnode use <노드> [시간]     공유로 사용 (CPU 1개 할당, 다른 사람도 같이 사용 가능)
   cnode lock <노드> [시간]    잠금 (실험용, 다른 사용자는 할당과 SSH 불가)
   cnode release [노드]        내 할당 해제 (노드를 생략하면 전부)
@@ -38,6 +40,7 @@ allocate() {  # mode node time
     # -I: fail fast instead of queueing when the node is locked or full.
     if output=$(salloc "$1" "$2" "$3" -w "$node" -t "$time" --no-shell -I10 2>&1); then
         job=$(printf '%s\n' "$output" | sed -n 's/.*Granted job allocation \([0-9]*\).*/\1/p')
+        [ "$label" = "잠금" ] && cluster-gate lock-art
         echo "$node $label 시작 (작업 $job, ${time}분). 접속: ssh $node   해제: cnode release $node"
     else
         echo "$node 노드를 ${label}으로 할당받지 못했습니다." >&2
@@ -48,6 +51,7 @@ allocate() {  # mode node time
 
 case "${1:-}" in
     '') exec cluster-gate status ;;
+    -v) shift; exec cluster-gate status -v "$@" ;;
     use|lock) allocate "$1" "${2:-}" "${3:-}" ;;
     release)
         jobs=$(squeue -h -u "$(id -un)" -o '%i %j %N' | awk -v node="${2:-}" \
@@ -59,5 +63,6 @@ case "${1:-}" in
         ;;
     mine) squeue -u "$(id -un)" -o '%.8i %.10j %.8N %.10M %.10L %h' | sed '1s/OVER_SUBSCRIBE/MODE/' ;;
     -h|--help|help) usage ;;
-    *) usage >&2; exit 2 ;;
+    -*) usage >&2; exit 2 ;;
+    *) exec cluster-gate show "$(id -un)" "$1" ;;
 esac
