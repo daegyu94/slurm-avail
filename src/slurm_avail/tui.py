@@ -65,6 +65,7 @@ from .forecast_views import (
     forecast_node_label_width,
     forecast_table,
 )
+from .i18n import translate as tr
 from .jobs_views import (
     JobGroupKey,
     jobs_filter_line,
@@ -97,7 +98,7 @@ from .ssh_auth import (
     close_control_sessions,
     open_interactive_session,
 )
-from .text import clipped_line, tab_line, visible_length
+from .text import clipped_line, slice_cells, tab_line, text_width, visible_length
 from .usage import UsageHistory
 from .usage_views import usage_legend_lines, usage_table
 
@@ -244,18 +245,18 @@ def draw_spans(
 
     for text, style_name in spans:
         span_start = position
-        span_end = span_start + len(text)
+        span_end = span_start + text_width(text)
         position = span_end
         if span_end <= visible_start or span_start >= visible_end:
             continue
 
         start = max(span_start, visible_start)
         end = min(span_end, visible_end)
-        fragment = text[start - span_start : end - span_start]
+        fragment = slice_cells(text, start - span_start, end - span_start)
         x = LEFT_PADDING + start - visible_start
         if x >= terminal_width:
             continue
-        fragment = fragment[: terminal_width - x]
+        fragment = slice_cells(fragment, 0, terminal_width - x)
         with contextlib.suppress(curses.error):
             screen.addstr(y, x, fragment, styles.get(style_name, curses.A_NORMAL))
 
@@ -300,7 +301,7 @@ def draw_fixed_legend(
     request_count: int,
 ) -> None:
     footer = [
-        [("REQUESTS / MIN", "title")],
+        [(tr("REQUESTS / MIN"), "title")],
         [(str(request_count), "normal")],
     ]
     footer_y = max(content_y, screen_height - len(footer))
@@ -769,7 +770,11 @@ def dashboard(
                 0,
                 tab_line(
                     active_view,
-                    f"{len(clusters)} shown · {config_path.name}",
+                    tr(
+                        "{count} shown · {name}",
+                        count=len(clusters),
+                        name=config_path.name,
+                    ),
                     visible_views,
                 ),
                 0,
@@ -810,6 +815,7 @@ def dashboard(
                     open_nodes = architecture_nodes(
                         selected_cluster,
                         node_open_architecture,
+                        include_unavailable=True,
                     )
                     if open_nodes:
                         selected_name = node_selected_names.get(selected_cluster.name)
@@ -841,8 +847,13 @@ def dashboard(
                 show_horizontal_scrollbar = canvas_width > content_width
                 horizontal_scrollbar_height = int(show_horizontal_scrollbar)
                 available_below_header = max(1, viewport_height - header_height)
+                detail_limit = 6 if details else 0
+                if selected_node is not None and len(details) > detail_limit:
+                    detail_limit = min(
+                        len(details), max(10, available_below_header // 2)
+                    )
                 detail_height = min(
-                    6 if details else 0,
+                    detail_limit,
                     max(
                         0,
                         available_below_header - 1 - horizontal_scrollbar_height,
@@ -1053,6 +1064,7 @@ def dashboard(
                         architecture_options = architecture_nodes(
                             cluster,
                             node_open_architecture,
+                            include_unavailable=True,
                         )
                         displayed_nodes = sum(
                             node.name in node_row_positions[index]
@@ -1916,7 +1928,11 @@ def dashboard(
                 )
                 if node_open_architecture is None:
                     node_options = (
-                        architecture_nodes(selected_cluster, selected_architecture)
+                        architecture_nodes(
+                            selected_cluster,
+                            selected_architecture,
+                            include_unavailable=True,
+                        )
                         if selected_architecture is not None
                         else []
                     )
@@ -2061,6 +2077,7 @@ def dashboard(
                     node_options = architecture_nodes(
                         selected_cluster,
                         node_open_architecture,
+                        include_unavailable=True,
                     )
                     if node_options:
                         selected_name = node_selected_names.get(selected_cluster.name)
@@ -2489,7 +2506,7 @@ def dashboard(
             ):
                 config_selection = CLUSTER_OFFSET + config_editing_cluster
                 config_editing_cluster = None
-                config_message = "Returned to cluster list"
+                config_message = tr("Returned to cluster list")
             elif (
                 active_view == "config"
                 and config_editing_cluster is not None
@@ -2544,7 +2561,9 @@ def dashboard(
                     direction = -1 if key == curses.KEY_LEFT else 1
                     cycle_cluster_field(cluster, field, direction * key_repeat)
                     config_dirty = True
-                    config_message = f"Changed {field.label}; press s to apply"
+                    config_message = tr(
+                        "Changed {field}; press s to apply", field=tr(field.label)
+                    )
             elif (
                 active_view == "config"
                 and config_editing_cluster is not None
@@ -2555,7 +2574,9 @@ def dashboard(
                 if field.kind == "choice":
                     cycle_cluster_field(cluster, field, 1)
                     config_dirty = True
-                    config_message = f"Changed {field.label}; press s to apply"
+                    config_message = tr(
+                        "Changed {field}; press s to apply", field=tr(field.label)
+                    )
                 elif key != ord(" "):
                     entered = prompt_text(
                         screen,
@@ -2567,7 +2588,10 @@ def dashboard(
                         try:
                             set_cluster_field(cluster, field, entered)
                             config_dirty = True
-                            config_message = f"Changed {field.label}; press s to apply"
+                            config_message = tr(
+                                "Changed {field}; press s to apply",
+                                field=tr(field.label),
+                            )
                         except ValueError as error:
                             config_message = str(error)
             elif (
@@ -2590,7 +2614,10 @@ def dashboard(
                         try:
                             set_cluster_field(cluster, field, entered)
                             config_dirty = True
-                            config_message = f"Changed {field.label}; press s to apply"
+                            config_message = tr(
+                                "Changed {field}; press s to apply",
+                                field=tr(field.label),
+                            )
                         except ValueError as error:
                             config_message = str(error)
             elif (
@@ -2621,7 +2648,9 @@ def dashboard(
                 if value != current:
                     setattr(editable_config.settings, key_name, value)
                     config_dirty = True
-                    config_message = f"Changed {label}; press s to apply"
+                    config_message = tr(
+                        "Changed {field}; press s to apply", field=tr(label)
+                    )
             elif (
                 active_view == "config"
                 and config_editing_cluster is None
@@ -2652,7 +2681,9 @@ def dashboard(
                 if value != current:
                     setattr(editable_config.settings, key_name, value)
                     config_dirty = True
-                    config_message = f"Changed {label}; press s to apply"
+                    config_message = tr(
+                        "Changed {field}; press s to apply", field=tr(label)
+                    )
             elif (
                 active_view == "config"
                 and config_editing_cluster is None
@@ -2690,7 +2721,9 @@ def dashboard(
                         )
                         config_selection = SETTING_COUNT + new_index
                         config_dirty = True
-                        config_message = f"Moved {VIEW_LABELS[tab]}; press s to apply"
+                        config_message = tr(
+                            "Moved {view}; press s to apply", view=tr(VIEW_LABELS[tab])
+                        )
                 else:
                     enabled = tab not in settings.disabled_tabs
                     desired = (
@@ -2707,7 +2740,9 @@ def dashboard(
                             settings.disabled_tabs.append(tab)
                         config_dirty = True
                         state = "Enabled" if desired else "Disabled"
-                        config_message = f"{state} {VIEW_LABELS[tab]}; press s to apply"
+                        config_message = (
+                            f"{state} {tr(VIEW_LABELS[tab])}; press s to apply"
+                        )
             elif (
                 active_view == "config"
                 and config_editing_cluster is None
@@ -2797,7 +2832,9 @@ def dashboard(
                                 raise ValueError
                             setattr(editable_config.settings, key_name, value)
                             config_dirty = True
-                            config_message = f"Changed {label}; press s to apply"
+                            config_message = tr(
+                                "Changed {field}; press s to apply", field=tr(label)
+                            )
                         except ValueError:
                             config_message = f"{label} must be {minimum}-{maximum}"
                 elif config_selection < SETTING_COUNT:
@@ -2814,9 +2851,9 @@ def dashboard(
             ):
                 cluster_index = config_selection - CLUSTER_OFFSET
                 if cluster_index < 0:
-                    config_message = "Select a cluster card to connect"
+                    config_message = tr("Select a cluster card to connect")
                 elif config_dirty:
-                    config_message = "Save configuration changes before connecting"
+                    config_message = tr("Save configuration changes before connecting")
                 else:
                     cluster_config = runtime_config.clusters[cluster_index]
                     if cluster_config.mode != "ssh":
@@ -2882,7 +2919,7 @@ def dashboard(
                     cluster.name.casefold() for cluster in editable_config.clusters
                 }
                 suffix = 1
-                name = "NEW CLUSTER"
+                name = tr("NEW CLUSTER")
                 while name.casefold() in names:
                     suffix += 1
                     name = f"NEW CLUSTER {suffix}"
@@ -2893,7 +2930,7 @@ def dashboard(
                 config_selection = CLUSTER_OFFSET + config_editing_cluster
                 config_field_selection = 0
                 config_dirty = True
-                config_message = "New local cluster; select Connection for SSH"
+                config_message = tr("New local cluster; select Connection for SSH")
             elif (
                 active_view == "config"
                 and config_editing_cluster is None
@@ -2901,9 +2938,9 @@ def dashboard(
             ):
                 cluster_index = config_selection - CLUSTER_OFFSET
                 if cluster_index < 0:
-                    config_message = "Select a cluster card to delete"
+                    config_message = tr("Select a cluster card to delete")
                 elif len(editable_config.clusters) == 1:
-                    config_message = "At least one cluster is required"
+                    config_message = tr("At least one cluster is required")
                 else:
                     cluster_name = editable_config.clusters[cluster_index].name
                     if confirm_prompt(
@@ -2932,7 +2969,7 @@ def dashboard(
                         configured_control_targets(runtime_config, user_override)
                     )
                     config_dirty = False
-                    config_message = "Saved and applied"
+                    config_message = tr("Saved and applied")
                     config_generation += 1
                     for future in refresh_futures:
                         future.cancel()
@@ -2998,7 +3035,7 @@ def dashboard(
                     config_editing_cluster = None
                     config_field_selection = 0
                     config_dirty = False
-                    config_message = "Reloaded and applied from disk"
+                    config_message = tr("Reloaded and applied from disk")
                     config_generation += 1
                     for future in refresh_futures:
                         future.cancel()

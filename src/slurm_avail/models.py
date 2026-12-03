@@ -41,6 +41,7 @@ class Node:
     mem_alloc: int
     mem_total: int
     gpu_type: str = ""
+    reason: str = ""
 
     @property
     def cpu_free(self) -> int:
@@ -76,6 +77,11 @@ class ReservationInterval:
     end: float
     nodes: tuple[str, ...]
     mine: bool = False
+    node_expression: str = ""
+    users: str = ""
+    accounts: str = ""
+    groups: str = ""
+    resources: str = ""
 
 
 @dataclass
@@ -183,6 +189,7 @@ class SchedulerData:
     priority_error: str | None = None
     pending_priorities_error: str | None = None
     fairshare_error: str | None = None
+    reservations_error: str | None = None
 
 
 @dataclass
@@ -253,6 +260,7 @@ class Cluster:
     auth_required: bool = False
     failure_kind: str | None = None
     error: str | None = None
+    reservations_error: str | None = None
 
     @property
     def has_gpus(self) -> bool:

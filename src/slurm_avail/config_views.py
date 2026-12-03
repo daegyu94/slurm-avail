@@ -17,7 +17,15 @@ from .config import (
     ClusterConfig,
 )
 from .constants import LEGEND_WIDTH, VIEW_LABELS, Line
-from .text import line, ownership_legend_lines, plain
+from .i18n import translate as tr
+from .text import (
+    line,
+    ownership_legend_lines,
+    padded_cells,
+    plain,
+    slice_cells,
+    text_width,
+)
 
 AUTHENTICATION_LABELS = {
     "batch": "SSH key",
@@ -130,7 +138,7 @@ def cluster_field_input(cluster: ClusterConfig, field: ClusterField) -> str:
 
 def cluster_choice_label(field: ClusterField, choice: str) -> str:
     if field.key == "authentication":
-        return AUTHENTICATION_LABELS.get(choice, choice)
+        return tr(AUTHENTICATION_LABELS.get(choice, choice))
     return choice
 
 
@@ -199,21 +207,21 @@ def config_table(
     dirty: bool,
     message: str,
 ) -> tuple[list[Line], list[Line], int]:
-    state = "UNSAVED CHANGES" if dirty else "saved"
+    state = tr("UNSAVED CHANGES") if dirty else tr("saved")
     headers = [
-        line(("DASHBOARD CONFIGURATION", "title")),
+        line((tr("DASHBOARD CONFIGURATION"), "title")),
         plain(f"TOML  {config_path}"),
-        plain(f"state: {state}"),
-        line(((message or "Select a setting, tab, or cluster card")[:120], "busy")),
+        plain(tr("state: {state}", state=state)),
+        line(((message or tr("Select a setting, tab, or cluster card"))[:120], "busy")),
     ]
-    body: list[Line] = [line(("GLOBAL SETTINGS", "title"))]
+    body: list[Line] = [line((tr("GLOBAL SETTINGS"), "title"))]
     selected_body_index = 0
     for index, (key, label, _minimum, _maximum) in enumerate(SETTING_FIELDS):
         style = "selected" if selection == index else "normal"
         if selection == index:
             selected_body_index = len(body)
         value = setting_value_text(key, getattr(config.settings, key))
-        body.append(line((f"  {label:<28} {value}", style)))
+        body.append(line((f"  {padded_cells(tr(label), 28)} {value}", style)))
     boolean_offset = len(SETTING_FIELDS)
     for offset, (key, label) in enumerate(BOOLEAN_SETTING_FIELDS):
         index = boolean_offset + offset
@@ -221,9 +229,9 @@ def config_table(
         if selected:
             selected_body_index = len(body)
         value = getattr(config.settings, key)
-        choices = "[ON]  off" if value else "on  [OFF]"
+        choices = tr("[ON]  off") if value else tr("on  [OFF]")
         style = "selected" if selected else "normal"
-        body.append(line((f"  {label:<28} {choices}", style)))
+        body.append(line((f"  {padded_cells(tr(label), 28)} {choices}", style)))
     choice_offset = boolean_offset + len(BOOLEAN_SETTING_FIELDS)
     for offset, (key, label, choices) in enumerate(CHOICE_SETTING_FIELDS):
         index = choice_offset + offset
@@ -235,21 +243,23 @@ def config_table(
             f"[{choice.upper()}]" if choice == current else choice for choice in choices
         )
         style = "selected" if selected else "normal"
-        body.append(line((f"  {label:<28} {values}", style)))
+        body.append(line((f"  {padded_cells(tr(label), 28)} {values}", style)))
 
-    body.extend([plain(""), line(("TABS · display order", "title"))])
+    body.extend([plain(""), line((tr("TABS · display order"), "title"))])
     for offset, tab in enumerate(config.settings.tab_order):
         selected = selection == SETTING_COUNT + offset
         if selected:
             selected_body_index = len(body)
         enabled = tab not in config.settings.disabled_tabs
-        state = "[ON]  off" if enabled else "on  [OFF]"
+        state = tr("[ON]  off") if enabled else tr("on  [OFF]")
         if tab == "config":
-            state = "[ON]  always last"
+            state = tr("[ON]  always last")
         style = "selected" if selected else "normal" if enabled else "offline"
-        body.append(line((f"  {VIEW_LABELS[tab]:<28} {state}", style)))
+        body.append(
+            line((f"  {padded_cells(tr(VIEW_LABELS[tab]), 28)} {state}", style))
+        )
 
-    body.extend([plain(""), line(("CLUSTERS", "title"))])
+    body.extend([plain(""), line((tr("CLUSTERS"), "title"))])
     for cluster_index, cluster in enumerate(config.clusters):
         selection_index = CLUSTER_OFFSET + cluster_index
         selected = selection == selection_index
@@ -258,7 +268,7 @@ def config_table(
         )
         if selection == selection_index:
             selected_body_index = len(body)
-        visibility = "HIDDEN" if cluster.hidden else "SHOWN"
+        visibility = tr("HIDDEN") if cluster.hidden else tr("SHOWN")
         marker = "▶" if selected else " "
         body.append(
             line(
@@ -307,34 +317,34 @@ def config_table(
 
 def config_legend_lines(dirty: bool) -> list[Line]:
     return [
-        line(("CONFIG EDITOR", "title")),
+        line((tr("CONFIG EDITOR"), "title")),
         plain("-" * LEGEND_WIDTH),
-        plain("Enter/e  edit or toggle"),
-        plain("←/→/Space  choose option"),
-        plain("c  connect selected"),
-        plain("h  toggle tab / cluster"),
-        plain("Shift+↑/↓  reorder"),
-        plain("a  add cluster"),
-        plain("d  delete cluster"),
-        plain("s  save + apply"),
-        plain("l  reload from disk"),
-        plain("↑/↓  select"),
-        plain("Tab  switch view"),
-        plain("q  quit"),
+        plain(tr("Enter/e  edit or toggle")),
+        plain(tr("←/→/Space  choose option")),
+        plain(tr("c  connect selected")),
+        plain(tr("h  toggle tab / cluster")),
+        plain(tr("Shift+↑/↓  reorder")),
+        plain(tr("a  add cluster")),
+        plain(tr("d  delete cluster")),
+        plain(tr("s  save + apply")),
+        plain(tr("l  reload from disk")),
+        plain(tr("↑/↓  select")),
+        plain(tr("Tab  switch view")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("PROMPTS", "title")),
-        plain("Enter accepts"),
-        plain("Esc cancels"),
-        plain("Ctrl-U clears value"),
-        plain("comma separates lists"),
+        line((tr("PROMPTS"), "title")),
+        plain(tr("Enter accepts")),
+        plain(tr("Esc cancels")),
+        plain(tr("Ctrl-U clears value")),
+        plain(tr("comma separates lists")),
         plain(""),
-        line(("CURRENT USER", "title")),
+        line((tr("CURRENT USER"), "title")),
         *ownership_legend_lines(),
         plain(""),
-        line(("STATE", "title")),
+        line((tr("STATE"), "title")),
         line(
             (
-                "unsaved changes" if dirty else "saved on disk",
+                tr("unsaved changes") if dirty else tr("saved on disk"),
                 "reserved" if dirty else "free",
             )
         ),
@@ -348,15 +358,15 @@ def cluster_editor_table(
     dirty: bool,
     message: str,
 ) -> tuple[list[Line], list[Line], int]:
-    state = "UNSAVED CHANGES" if dirty else "saved"
+    state = tr("UNSAVED CHANGES") if dirty else tr("saved")
     fields = visible_cluster_fields(cluster)
     headers = [
-        line(("CLUSTER CONFIGURATION", "title")),
+        line((tr("CLUSTER CONFIGURATION"), "title")),
         plain(f"TOML  {config_path}"),
-        plain(f"state: {state}"),
-        line(((message or "Select a field to change")[:120], "busy")),
+        plain(tr("state: {state}", state=state)),
+        line(((message or tr("Select a field to change"))[:120], "busy")),
     ]
-    body = [line(((cluster.name or "NEW CLUSTER"), "title")), plain("")]
+    body = [line(((cluster.name or tr("NEW CLUSTER")), "title")), plain("")]
     selected_body_index = 0
     for index, field in enumerate(fields):
         selected = selection == index
@@ -375,15 +385,18 @@ def cluster_editor_table(
             )
         body.append(
             line(
-                (f"{marker} {field.label:<24} ", "selected" if selected else "normal"),
+                (
+                    f"{marker} {padded_cells(tr(field.label), 24)} ",
+                    "selected" if selected else "normal",
+                ),
                 (value, "selected" if selected else "normal"),
             )
         )
     body.extend(
         [
             plain(""),
-            line(("Press s to save and apply immediately.", "title")),
-            plain("Press Esc to return to the cluster list."),
+            line((tr("Press s to save and apply immediately."), "title")),
+            plain(tr("Press Esc to return to the cluster list.")),
         ]
     )
     return headers, body, selected_body_index
@@ -391,29 +404,29 @@ def cluster_editor_table(
 
 def cluster_editor_legend_lines(dirty: bool) -> list[Line]:
     return [
-        line(("CLUSTER EDITOR", "title")),
+        line((tr("CLUSTER EDITOR"), "title")),
         plain("-" * LEGEND_WIDTH),
-        plain("↑/↓  select field"),
-        plain("←/→  choose option"),
-        plain("Enter/Space  next option"),
-        plain("Enter/e  type text"),
-        plain("s  save + apply"),
-        plain("Esc  cluster list"),
-        plain("Tab  switch view"),
-        plain("q  quit"),
+        plain(tr("↑/↓  select field")),
+        plain(tr("←/→  choose option")),
+        plain(tr("Enter/Space  next option")),
+        plain(tr("Enter/e  type text")),
+        plain(tr("s  save + apply")),
+        plain(tr("Esc  cluster list")),
+        plain(tr("Tab  switch view")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("VALUES", "title")),
-        plain("Choice fields do not"),
-        plain("require typing."),
-        plain("Comma separates lists."),
-        plain("Blank user uses SSH config."),
-        plain("Login loads the remote profile."),
-        plain("Blank Slurm path uses PATH."),
+        line((tr("VALUES"), "title")),
+        plain(tr("Choice fields do not")),
+        plain(tr("require typing.")),
+        plain(tr("Comma separates lists.")),
+        plain(tr("Blank user uses SSH config.")),
+        plain(tr("Login loads the remote profile.")),
+        plain(tr("Blank Slurm path uses PATH.")),
         plain(""),
-        line(("STATE", "title")),
+        line((tr("STATE"), "title")),
         line(
             (
-                "unsaved changes" if dirty else "saved on disk",
+                tr("unsaved changes") if dirty else tr("saved on disk"),
                 "reserved" if dirty else "free",
             )
         ),
@@ -434,35 +447,36 @@ def prompt_text(
         while True:
             height, width = screen.getmaxyx()
             y = max(0, height - 1)
-            prefix = f"{prompt}: "
-            available = max(1, width - len(prefix) - 1)
+            prefix = f"{tr(prompt)}: "
+            prefix_width = text_width(prefix)
+            available = max(1, width - prefix_width - 1)
             value = "".join(buffer)
-            visible = value[-available:]
+            value_width = text_width(value)
+            visible = slice_cells(value, max(0, value_width - available), value_width)
             try:
                 screen.move(y, 0)
                 screen.clrtoeol()
-                screen.addstr(y, 0, prefix[: width - 1], styles["title"])
-                x = min(width - 1, len(prefix))
-                screen.addstr(y, x, visible[: max(0, width - x - 1)])
-                screen.move(y, min(width - 1, x + len(visible)))
+                screen.addstr(y, 0, slice_cells(prefix, 0, width - 1), styles["title"])
+                x = min(width - 1, prefix_width)
+                screen.addstr(y, x, slice_cells(visible, 0, width - x - 1))
+                screen.move(y, min(width - 1, x + text_width(visible)))
                 screen.refresh()
             except curses.error:
                 pass
-            key = screen.getch()
-            if key in (10, 13, curses.KEY_ENTER):
+            key = screen.get_wch()
+            if key in ("\n", "\r", curses.KEY_ENTER):
                 return value
-            if key == 27:
+            if key == "\x1b":
                 return None
-            if key == 21:
+            if key == "\x15":
                 buffer.clear()
                 continue
-            if key in (curses.KEY_BACKSPACE, 127, 8):
+            if key in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                 if buffer:
                     buffer.pop()
                 continue
-            if 32 <= key <= 0x10FFFF:
-                with contextlib.suppress(ValueError):
-                    buffer.append(chr(key))
+            if isinstance(key, str) and key.isprintable():
+                buffer.append(key)
     finally:
         screen.timeout(200)
         with contextlib.suppress(curses.error):

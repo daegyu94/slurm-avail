@@ -19,6 +19,8 @@ the HPC systems; the dashboard uses their existing Slurm command-line tools.
 The bottom-right counter shows local and SSH cluster command attempts made in
 the trailing minute, including failed attempts and retries.
 
+[한국어 설치·게이트웨이 사용 안내](README.ko.md)
+
 | Live multi-cluster overview | Scheduler forecast |
 | --- | --- |
 | ![Node availability across four Slurm clusters](https://raw.githubusercontent.com/LukasBuschmann/slurm-avail/main/assets/nodes-dashboard.png) | ![Per-node scheduler reservation and running-job forecast](https://raw.githubusercontent.com/LukasBuschmann/slurm-avail/main/assets/scheduler-forecast.png) |

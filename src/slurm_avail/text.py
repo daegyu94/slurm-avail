@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from collections.abc import Iterable
 
 from .constants import GPU_LEVELS, VIEW_LABELS, VIEWS, Line, Span
+from .i18n import translate as tr
 
 
 def line(*spans: Span) -> Line:
@@ -16,8 +18,50 @@ def plain(text: str) -> Line:
     return line((text, "normal"))
 
 
+def cell_width(char: str) -> int:
+    if unicodedata.category(char) in {"Mn", "Me", "Cf"}:
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1
+
+
+def text_width(text: str) -> int:
+    return len(text) if text.isascii() else sum(map(cell_width, text))
+
+
+def slice_cells(text: str, start: int, end: int) -> str:
+    """Slice a terminal row without emitting half of a wide character."""
+    if end <= start:
+        return ""
+    if text.isascii():
+        return text[start:end]
+    result: list[str] = []
+    position = 0
+    include_marks = False
+    for char in text:
+        width = cell_width(char)
+        if width == 0:
+            if include_marks:
+                result.append(char)
+            continue
+        if position >= end:
+            break
+        next_position = position + width
+        overlap = min(end, next_position) - max(start, position)
+        include_marks = position >= start and next_position <= end
+        if overlap > 0:
+            result.append(char if include_marks else " " * overlap)
+        position = next_position
+    return "".join(result)
+
+
+def padded_cells(text: str, width: int, *, right: bool = False) -> str:
+    clipped = slice_cells(text, 0, width)
+    padding = " " * max(0, width - text_width(clipped))
+    return padding + clipped if right else clipped + padding
+
+
 def visible_length(spans: Iterable[Span]) -> int:
-    return sum(len(text) for text, _style in spans)
+    return sum(text_width(text) for text, _style in spans)
 
 
 def clipped_line(spans: Line, width: int) -> Line:
@@ -27,10 +71,10 @@ def clipped_line(spans: Line, width: int) -> Line:
     for text, style in spans:
         if remaining <= 0:
             break
-        fragment = text[:remaining]
+        fragment = slice_cells(text, 0, remaining)
         if fragment:
             clipped.append((fragment, style))
-        remaining -= len(fragment)
+        remaining -= text_width(fragment)
     return clipped
 
 
@@ -163,8 +207,8 @@ def capacity_segments(
 
 def ownership_legend_lines() -> list[Line]:
     return [
-        line(("U ▆", "mine"), (" your usage", "normal")),
-        line(("R ▆", "mine_reserved"), (" your reservation", "normal")),
+        line(("U ▆", "mine"), (" " + tr("your usage"), "normal")),
+        line(("R ▆", "mine_reserved"), (" " + tr("your reservation"), "normal")),
     ]
 
 
@@ -181,7 +225,7 @@ def tab_line(active_view: str, context: str, views: tuple[str, ...] = VIEWS) -> 
         if result:
             result.append(("  ", "normal"))
         result.append(
-            (f"[{VIEW_LABELS[view]}]", "title" if active_view == view else "normal")
+            (f"[{tr(VIEW_LABELS[view])}]", "title" if active_view == view else "normal")
         )
-    result.append((f"   {context} · Tab switches view", "busy"))
+    result.append((f"   {context} · {tr('Tab switches view')}", "busy"))
     return result

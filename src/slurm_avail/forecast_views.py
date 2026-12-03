@@ -12,6 +12,7 @@ from .constants import (
     LEGEND_WIDTH,
     Line,
 )
+from .i18n import translate as tr
 from .models import Cluster, Node, ReservationInterval, RunningInterval
 from .text import line, plain, visible_length
 
@@ -286,7 +287,7 @@ def forecast_table(
         "date + time" if forecast_shows_clock(resolution_minutes) else "calendar dates"
     )
     headers: list[Line] = [
-        line(("EXACT RESERVATIONS + RUNNING JOB LIMITS", "title")),
+        line((tr("EXACT RESERVATIONS + RUNNING JOB LIMITS"), "title")),
         menu,
         plain(
             f"{window_label(window_hours)} horizon · "
@@ -321,7 +322,12 @@ def forecast_table(
         node.name: [] for node in nodes
     }
     for reservation in cluster.reservations:
-        for node_name in reservation.nodes:
+        reservation_nodes = (
+            reservations_by_node
+            if reservation.node_expression == "ALL"
+            else reservation.nodes
+        )
+        for node_name in reservation_nodes:
             if node_name in reservations_by_node:
                 reservations_by_node[node_name].append(reservation)
     jobs_by_node: dict[str, list[RunningInterval]] = {node.name: [] for node in nodes}
@@ -471,7 +477,11 @@ def forecast_legend_lines(
     visible_end: float,
     refresh_seconds: int,
 ) -> list[Line]:
-    age = "waiting for data" if age_seconds is None else f"{age_seconds}s ago"
+    age = (
+        tr("waiting for data")
+        if age_seconds is None
+        else tr("{seconds}s ago", seconds=age_seconds)
+    )
     show_clock = forecast_shows_clock(resolution_minutes)
     if show_clock:
         visible_start_label = datetime.fromtimestamp(visible_start).strftime(
@@ -484,45 +494,45 @@ def forecast_legend_lines(
         )
         visible_end_label = datetime.fromtimestamp(visible_end).strftime("%b %d %Y")
     result = [
-        line(("LEGEND", "title")),
+        line((tr("LEGEND"), "title")),
         plain("-" * LEGEND_WIDTH),
-        line((" ", "forecast_empty"), (" unallocated background", "normal")),
+        line((" ", "forecast_empty"), (tr(" unallocated background"), "normal")),
         line(("█", "forecast_reserved"), (" reservation", "normal")),
-        line(("█", "forecast_running"), (" running to time limit", "normal")),
-        line(("█", "forecast_overlap"), (" reservation + running", "normal")),
-        line(("█", "forecast_mine_usage"), (" includes your usage", "normal")),
-        line(("█", "forecast_mine_reserved"), (" your reservation", "normal")),
-        line(("█", "forecast_mine_overlap"), (" yours + overlap", "normal")),
+        line(("█", "forecast_running"), (tr(" running to time limit"), "normal")),
+        line(("█", "forecast_overlap"), (tr(" reservation + running"), "normal")),
+        line(("█", "forecast_mine_usage"), (tr(" includes your usage"), "normal")),
+        line(("█", "forecast_mine_reserved"), (tr(" your reservation"), "normal")),
+        line(("█", "forecast_mine_overlap"), (tr(" yours + overlap"), "normal")),
         line(("▁…█", "normal"), (f" {resource_name} fraction", "normal")),
-        line(("×", "drained"), (" down / drained now", "normal")),
-        plain("fill rises bottom-up"),
-        plain("reservations are whole node"),
-        plain("recovery time is unknown"),
-        plain("no pending-job estimates"),
+        line(("×", "drained"), (tr(" down / drained now"), "normal")),
+        plain(tr("fill rises bottom-up")),
+        plain(tr("reservations are whole node")),
+        plain(tr("recovery time is unknown")),
+        plain(tr("no pending-job estimates")),
         plain(""),
-        line(("SCALE", "title")),
+        line((tr("SCALE"), "title")),
         plain(f"horizon {window_label(window_hours)}"),
         plain(f"1 cell = {resolution_label(resolution_minutes)}"),
-        plain("local date + time" if show_clock else "local calendar dates"),
+        plain(tr("local date + time") if show_clock else tr("local calendar dates")),
         plain(visible_start_label),
         plain(visible_end_label),
         plain(""),
-        line(("KEYS", "title")),
-        plain("+ finer   - coarser"),
-        plain("[ / ]  change cluster"),
-        plain("1-9  select cluster"),
-        plain("↑/↓  scroll nodes"),
-        plain("←/→  scroll time"),
-        plain("r  refresh now"),
-        plain("Tab  switch view"),
-        plain("q  quit"),
+        line((tr("KEYS"), "title")),
+        plain(tr("+ finer   - coarser")),
+        plain(tr("[ / ]  change cluster")),
+        plain(tr("1-9  select cluster")),
+        plain(tr("↑/↓  scroll nodes")),
+        plain(tr("←/→  scroll time")),
+        plain(tr("r  refresh now")),
+        plain(tr("Tab  switch view")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("LAST REFRESH", "title")),
+        line((tr("LAST REFRESH"), "title")),
         plain(age),
     ]
     if refreshing:
-        result.append(line(("refreshing…", "running")))
+        result.append(line((tr("refreshing…"), "running")))
     else:
         remaining = max(0, refresh_seconds - (age_seconds or 0))
-        result.append(plain(f"next in {remaining}s"))
+        result.append(plain(tr("next in {seconds}s", seconds=remaining)))
     return result

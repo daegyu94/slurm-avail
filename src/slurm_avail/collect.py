@@ -146,7 +146,11 @@ printf '__SCHEDULE__\n'
 printf '__TIMEZONE__|'
 date +%z
 printf '__RESERVATIONS__\n'
-scontrol show reservations -o
+if reservation_rows=$(scontrol show reservations -o 2>&1); then
+    printf '%s\n' "$reservation_rows"
+else
+    printf '__ERROR__|%s\n' "$(printf '%s\n' "$reservation_rows" | sed -n '1p')"
+fi
 printf '__RUNNING_JOBS__\n'
 squeue -a -t R -h -O '{SQUEUE_FORMAT}'
 {JOB_DATA_COMMAND}
@@ -328,6 +332,10 @@ def parse_nodes(
             continue
 
         state = values.get("State", "UNKNOWN")
+        reason_match = re.search(r"(?:^|\s)Reason=(.*?)(?=\s+\w+=|$)", raw_line)
+        reason = reason_match[1].strip() if reason_match else ""
+        if reason == "(null)":
+            reason = ""
         owner_value = values.get("Owner", "N/A")
         owner = owner_value.split("(", 1)[0]
         if owner in ("", "N/A", "None"):
@@ -377,6 +385,7 @@ def parse_nodes(
                 mem_alloc=mem_alloc,
                 mem_total=mem_total,
                 gpu_type=gpu_type,
+                reason=reason,
             )
         )
 
@@ -647,7 +656,13 @@ def parse_schedule(
         raise RuntimeError("remote priority-config marker missing")
 
     reservations: list[ReservationInterval] = []
+    reservations_error = None
     for raw_line in reservation_output.splitlines():
+        if raw_line.startswith("__ERROR__|"):
+            reservations_error = (
+                raw_line.removeprefix("__ERROR__|") or "scontrol failed"
+            )
+            continue
         values: dict[str, str] = {}
         for token in raw_line.split():
             if "=" not in token:
@@ -657,15 +672,22 @@ def parse_schedule(
         start = parse_slurm_time(values.get("StartTime", ""), utc_offset)
         end = parse_slurm_time(values.get("EndTime", ""), utc_offset)
         node_list = values.get("Nodes", "")
-        if start is None or end is None or not node_list or node_list == "(null)":
+        if start is None or end is None:
             continue
+        users = values.get("Users", "")
+        node_expression = "" if node_list == "(null)" else node_list
         reservations.append(
             ReservationInterval(
                 name=values.get("ReservationName", "reservation"),
                 start=start,
                 end=end,
-                nodes=expand_hostlist(node_list),
-                mine=reservation_includes_user(values.get("Users", ""), current_user),
+                nodes=expand_hostlist(node_expression) if node_expression else (),
+                mine=reservation_includes_user(users, current_user),
+                node_expression=node_expression,
+                users=users,
+                accounts=values.get("Accounts", ""),
+                groups=values.get("Groups", ""),
+                resources=values.get("TRES", ""),
             )
         )
 
@@ -866,6 +888,7 @@ def parse_schedule(
 
     return SchedulerData(
         reservations=reservations,
+        reservations_error=reservations_error,
         running_jobs=running_jobs,
         jobs=jobs,
         pending_priorities=pending_priorities,
@@ -1361,6 +1384,7 @@ def fetch_from_endpoint(
         nodes=nodes,
         filesystems=parse_filesystems(filesystem_output),
         reservations=scheduler_data.reservations,
+        reservations_error=scheduler_data.reservations_error,
         running_jobs=scheduler_data.running_jobs,
         jobs=scheduler_data.jobs,
         past_jobs=scheduler_data.past_jobs,
@@ -1611,6 +1635,7 @@ def merge_cluster_refresh(
         refreshed.filesystems = previous.filesystems
     if not include_schedule:
         refreshed.reservations = previous.reservations
+        refreshed.reservations_error = previous.reservations_error
         refreshed.running_jobs = previous.running_jobs
     if not include_schedule and not include_jobs:
         refreshed.jobs = previous.jobs

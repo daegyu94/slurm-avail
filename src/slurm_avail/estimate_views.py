@@ -13,6 +13,7 @@ from .estimator import (
     parse_estimate_time,
     request_value_text,
 )
+from .i18n import translate as tr
 from .models import Cluster, EstimateRequest, EstimateResult
 from .text import line, plain, visible_length
 
@@ -170,7 +171,7 @@ def estimate_table(
 ) -> tuple[list[Line], list[Line], int, int]:
     now_epoch = time.time() if now_epoch is None else now_epoch
     headers = [
-        line(("SCHEDULER TEST REQUEST", "title")),
+        line((tr("SCHEDULER TEST REQUEST"), "title")),
         plain("srun --test-only asks Slurm for a start estimate. It submits no job."),
         line(
             (
@@ -281,36 +282,38 @@ def estimate_legend_lines(
 ) -> list[Line]:
     controls = (
         [
-            plain("↑/↓  change value"),
-            plain("←/→  choose H/M/S" if adjusting_time else "←/→  change value"),
-            plain("Enter/Esc  finish"),
+            plain(tr("↑/↓  change value")),
+            plain(
+                tr("←/→  choose H/M/S") if adjusting_time else tr("←/→  change value")
+            ),
+            plain(tr("Enter/Esc  finish")),
         ]
         if adjusting
         else [
-            plain("Enter  adjust / run"),
-            plain("e  type exact value"),
-            plain("Space  toggle cluster"),
-            plain("t  run test shortcut"),
-            plain("↑/↓  select"),
-            plain("←/→  scroll sideways"),
+            plain(tr("Enter  adjust / run")),
+            plain(tr("e  type exact value")),
+            plain(tr("Space  toggle cluster")),
+            plain(tr("t  run test shortcut")),
+            plain(tr("↑/↓  select")),
+            plain(tr("←/→  scroll sideways")),
         ]
     )
     return [
-        line(("ESTIMATOR", "title")),
+        line((tr("ESTIMATOR"), "title")),
         plain("-" * LEGEND_WIDTH),
         *controls,
-        plain("PgUp/PgDn  page"),
-        plain("Tab  switch view"),
-        plain("q  quit"),
+        plain(tr("PgUp/PgDn  page")),
+        plain(tr("Tab  switch view")),
+        plain(tr("q  quit")),
         plain(""),
-        line(("METHOD", "title")),
-        plain("No job is submitted."),
-        plain("Each test queries Slurm."),
-        plain("Blank optional fields use"),
-        plain("each cluster's defaults."),
-        plain("The start time can change"),
-        plain("as the queue changes."),
+        line((tr("METHOD"), "title")),
+        plain(tr("No job is submitted.")),
+        plain(tr("Each test queries Slurm.")),
+        plain(tr("Blank optional fields use")),
+        plain(tr("each cluster's defaults.")),
+        plain(tr("The start time can change")),
+        plain(tr("as the queue changes.")),
         plain(""),
-        line(("STATE", "title")),
-        line(("testing" if running else "ready", "cpu" if running else "free")),
+        line((tr("STATE"), "title")),
+        line((tr("testing") if running else tr("ready"), "cpu" if running else "free")),
     ]
